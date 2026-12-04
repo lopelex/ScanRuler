@@ -4864,15 +4864,22 @@ export class Builder {
   /** The same, and what was mended in it: a part that read back open by
    *  hairs, its curves made to end on their corners
    *  (ReKernel.exportStepMended). */
-  exportStepMended(ids: readonly number[], labels?: readonly StepLabel[]): { text: string; mended: StepMend[]; check?: StepCheck } {
+  exportStepMended(ids: readonly number[], labels?: readonly StepLabel[], matrix?: readonly number[]): { text: string; mended: StepMend[]; check?: StepCheck } {
     const kept = this.stepBodies(ids, labels)
     const bodies = kept.map((x) => x.body)
-    const out = this.kernel.exportStepMended(
-      bodies.map((b) => b.shape),
-      labels ? kept.map((x) => x.label ?? { name: x.body.name }) : undefined,
-      bodies.map((b) => b.surface === true && b.patches !== undefined),
-    )
-    return out.check ? { ...out, check: this.withMakers(out.check, bodies) } : out
+    // Turned as a whole (a SolidWorks export stands the part Y up): copies
+    // written, the bodies left where they are.
+    const turned = this.turnedCopies(bodies, matrix)
+    try {
+      const out = this.kernel.exportStepMended(
+        turned ?? bodies.map((b) => b.shape),
+        labels ? kept.map((x) => x.label ?? { name: x.body.name }) : undefined,
+        bodies.map((b) => b.surface === true && b.patches !== undefined),
+      )
+      return out.check ? { ...out, check: this.withMakers(out.check, bodies) } : out
+    } finally {
+      if (turned) this.kernel.release(...turned)
+    }
   }
 
   /** The bodies among `ids` cut by a plane, each body's section as
@@ -4910,9 +4917,30 @@ export class Builder {
 
   /** The STEP file exportStep wrote of these bodies, read back and held
    *  against them (ReKernel.verifyStep). */
-  verifyStep(ids: readonly number[], text: string): StepCheck {
+  verifyStep(ids: readonly number[], text: string, matrix?: readonly number[]): StepCheck {
     const bodies = this.stepBodies(ids).map((x) => x.body)
-    return this.withMakers(this.kernel.verifyStep(text, bodies.map((b) => b.shape), { sheets: bodies.map((b) => b.surface === true && b.patches !== undefined) }), bodies)
+    const turned = this.turnedCopies(bodies, matrix)
+    try {
+      return this.withMakers(this.kernel.verifyStep(text, turned ?? bodies.map((b) => b.shape), { sheets: bodies.map((b) => b.surface === true && b.patches !== undefined) }), bodies)
+    } finally {
+      if (turned) this.kernel.release(...turned)
+    }
+  }
+
+  /** Copies of the bodies' shapes moved by `matrix`, for a file written
+   *  turned; null with no matrix or the identity, when the shapes are
+   *  written as they are. A copy that fails lets go of those made before
+   *  it, which the caller's `finally` never sees. */
+  private turnedCopies(bodies: readonly Body[], matrix?: readonly number[]): Shape[] | null {
+    if (!matrix || matrix.every((v, i) => v === (i % 5 === 0 ? 1 : 0))) return null
+    const made: Shape[] = []
+    try {
+      for (const b of bodies) made.push(this.kernel.transform(b.shape, matrix))
+    } catch (e) {
+      if (made.length > 0) this.kernel.release(...made)
+      throw e
+    }
+    return made
   }
 
   /** The solids of the given bodies, and a network's sheet, each with its
