@@ -13,6 +13,7 @@ import { ReClient } from '../core/reClient'
 import { useReverse } from '../state/reStore'
 import plugin from '../plugin'
 import { localKernel } from './reLocal'
+import { lintSwb } from '../../../tests/swbLint'
 import { resetReverse } from './reReset'
 
 vi.setConfig({ testTimeout: 180_000 })
@@ -82,6 +83,9 @@ describe('Export for SolidWorks', () => {
     const names = Object.keys(files)
     const step = strFromU8(files[names.find((n) => n.endsWith('-bodies.step'))!])
     const macro = strFromU8(files[names.find((n) => n.endsWith('-features.swb'))!], true)
+    // The macro as the Basic editor reads the file: compiles, and calls
+    // SolidWorks as its API says.
+    expect(lintSwb(new TextDecoder('windows-1252').decode(files[names.find((n) => n.endsWith('-features.swb'))!]))).toEqual([])
     expect(names.some((n) => n.endsWith('-solidworks.txt'))).toBe(true)
 
     // ScanRuler's box x ±20, y ±10, z 0 to 10 stands in SolidWorks as x
