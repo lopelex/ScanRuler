@@ -16,6 +16,7 @@ import { findRegions } from '../core/regions'
 import { resolvePlaneFrame } from '../core/resolve'
 import { macroBytes } from '../../../src/core/solidworks'
 import { defaultRegions, solidWorksFeatures, type SolidWorksInput } from '../core/solidworksFeatures'
+import { lintSwb } from '../../../tests/swbLint'
 
 const ctx: ResolveContext = { sections: [], elements: [], modelCenter: [0, 0, 0] }
 
@@ -45,8 +46,13 @@ function extrude(id: number, s: SketchFeature, extent: ExtrudeExtent, op: Extrud
   return { id, kind: 'extrude', name: `Extrude ${id}`, sketchId: s.id, regions, extent, op, visible: true }
 }
 
+/** The macro of these features, which every test also holds against the
+ *  macro checker: whatever a test builds must compile and call SolidWorks
+ *  as its API says. */
 function translate(features: Feature[], upY = true, more: Partial<SolidWorksInput> = {}) {
-  return solidWorksFeatures({ features, ctx, regionsOf, upY, stepName: 'part-bodies.step', volume: 1000, ...more })
+  const t = solidWorksFeatures({ features, ctx, regionsOf, upY, stepName: 'part-bodies.step', volume: 1000, ...more })
+  expect(lintSwb(t.macro)).toEqual([])
+  return t
 }
 
 /** The lines of the macro step labelled so. */

@@ -86,6 +86,14 @@ to agree on both numbers, before and after a drag in either half and after a
 zoom — which is a check no amount of asserting on camera matrices would give,
 since the claim being made is about what is on the screen.
 
+The SolidWorks macros (`.swb`) cannot be run here, so the tests hold every
+macro they build against `tests/swbLint.ts`: blocks closed, labels there, names
+declared, the macro's own procedures called with the right arguments (a ByRef
+argument of the parameter's type), and every SolidWorks call against the
+signatures and enum values in `tests/solidworksApi.ts`, taken from the
+SolidWorks API Help. A macro that calls a member the table lacks fails: look
+the member up in the help and add it.
+
 The pictures in the README are taken by `node scripts/readme-shots.mjs`
 against a running dev server (`APP_URL`), from the local scan pair and
 two saved projects (`MEASURE_PROJECT`, `THICKNESS_PROJECT`); it drives the

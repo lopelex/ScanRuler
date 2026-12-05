@@ -5,6 +5,7 @@ import { macroBytes, SolidWorksMacro } from '../src/core/solidworks'
 import { buildDatumsMacro, type DatumElement } from '../src/core/solidworksDatums'
 import type { Vec3 } from '../src/core/types'
 import { cross, dot, sub } from '../src/core/vec'
+import { lintSwb } from './swbLint'
 
 const NO_STATS = { sigma: 0, usedPoints: 0, regionSize: 0 }
 const STAMP = '2026-12-04T12:00:00'
@@ -71,6 +72,7 @@ describe('the datums macro', () => {
     // A sketch a failed step left open is closed before the next.
     expect(text.match(/^Done\d+:\r\n {4}On Error GoTo 0\r\n {4}Part\.ClearSelection2 True\r\n {4}CloseSketch\r$/gm)).toHaveLength(datums)
     expect(text.endsWith('\r\n')).toBe(true)
+    expect(lintSwb(text)).toEqual([])
   })
 
   it('writes metres, turned Y up', () => {
