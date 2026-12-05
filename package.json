@@ -17,6 +17,7 @@
     "build": "tsc --noEmit && vite build",
     "build:engine": "node scripts/build-engine.mjs",
     "preview": "vite preview",
+    "desktop": "npm run build && npm --prefix desktop start",
     "deploy": "npm run build && npx --yes wrangler deploy",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -67,3 +67,12 @@ jobs:
           --excludePackages "scanruler-mcp@$(node -p "require('./mcp/package.json').version")"
           --onlyAllow "MIT;Apache-2.0;MIT OR Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;Zlib;CC0-1.0;MPL-2.0;Unicode-3.0;Unicode-DFS-2016;Unlicense;CC-BY-4.0;BlueOak-1.0.0"
           --summary
+      # The desktop app (Electron) too: a package of its own, private, so
+      # excluded like the root. Electron fetches its binary on the first start,
+      # not here, so the check reads only the npm packages.
+      - run: npm --prefix desktop ci
+      - name: npm license allowlist (desktop/)
+        run: >-
+          npx --yes license-checker@25.0.1 --start desktop --excludePrivatePackages
+          --onlyAllow "MIT;Apache-2.0;MIT OR Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;Zlib;CC0-1.0;MPL-2.0;Unicode-3.0;Unicode-DFS-2016;Unlicense;CC-BY-4.0;BlueOak-1.0.0"
+          --summary

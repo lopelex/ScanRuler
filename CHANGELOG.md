@@ -7,6 +7,14 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
+  ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
+  with the same code and the same security policy as the website. It is
+  cross-origin isolated, which the website is not, so alignment's
+  closest-point passes run on every core. Links out of the app open in the
+  system's browser or mail app, and closing it with unsaved work asks first.
+  There is no installer yet, and the agent link does not reach it; see
+  `desktop/README.md`.
 - **Export for SolidWorks** (2026-12-04). Reverse engineer's **Export for
   SolidWorks** saves a zip with the bodies as STEP and a SolidWorks macro
   (`.swb`, run with *Tools → Macro → Run*) that builds the part again with its
