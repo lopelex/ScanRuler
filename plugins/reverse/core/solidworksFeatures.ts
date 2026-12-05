@@ -34,7 +34,7 @@ import type { Vec3 } from '../../../src/core/types'
 import { addScaled, cross, dot, normalize, sub } from '../../../src/core/vec'
 import type { BuildStep, PlaneGeometry, ResolveContext } from './buildSteps'
 import type { FeatureResult } from './buildTypes'
-import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, type RevolveFeature, type SketchFeature } from './features'
+import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, type RevolveFeature, type SketchFeature, toolsOf } from './features'
 import { liftPoint } from './profiles'
 import { loopGeometry, matchRegions, mergeRegions, pointInPolygon, type ProfilePiece2, type Region, regionsByPick } from './regions'
 import { resolveFeatures } from './resolve'
@@ -42,6 +42,10 @@ import { anchorPoint, type Anchor, arcPoint, type Constraint, isDimension, type 
 
 /** Vertices this close are one: the region graph's own snap (regions.ts). */
 const SNAP_MM = 2e-3
+
+/** Half the side of the square a cut by a plane is sketched as: larger
+ *  than any part scanned, so the cut takes all of one side. */
+const CUT_PLANE_HALF_MM = 5000
 
 /** How far apart the three points a reference plane is laid through are. */
 const PLANE_POINTS_MM = 10
@@ -454,6 +458,14 @@ class Writer {
         return this.hole(f, step)
       case 'mirror':
         return this.mirror(f, step)
+      case 'shell':
+        return this.shell(f, step)
+      case 'draft':
+        return this.draft(f, step)
+      case 'boolean':
+        return this.combine(f, step)
+      case 'cutPlane':
+        return this.cutPlane(f, step)
       default:
         return refuse(WHY_NOT[f.kind] ?? `SolidWorks has no feature this ${f.kind} is written as yet`)
     }
@@ -515,16 +527,40 @@ class Writer {
     const cut = step.op === 'cut'
     let lo: number
     let hi: number
-    let through: 'one' | null = null
+    // Ended on the part: through all, up to the next face, or up to a
+    // face selected where the last build found it.
+    let through: 'all' | 'next' | 'face' | null = null
+    let face: Vec3 | null = null
     let sense = 1
     const until = step.until
-    if (until) {
-      if (until.kind !== 'last') refuse('it ends on what it meets on the part, which SolidWorks would find another way')
-      if (!cut) refuse('it runs to the far end of a body, which SolidWorks has for a cut only')
-      if (until.against !== 'all') this.oneBody()
+    const end = until?.kind === 'face' ? this.input.results?.[f.id]?.picks?.end : undefined
+    if (until?.kind === 'face' && !end) refuse('the face it runs up to is not known from the last build — build again')
+    const flatEnd = end?.plane && Math.abs(Math.abs(dot(normalize(end.plane.normal) ?? [0, 0, 0], n)) - 1) <= 1e-9 ? end.plane : null
+    if (until?.kind === 'face' && flatEnd) {
+      // A flat face is its whole plane, as a plane to stop at is: a blind
+      // length to it, which SolidWorks reads the same.
+      const a = along(step.from)
+      const b = dot(sub(flatEnd.origin, step.origin), n)
+      lo = zeroed(Math.min(a, b))
+      hi = zeroed(Math.max(a, b))
+      if (!(hi - lo > 1e-9)) refuse('it has no length')
+    } else if (until) {
       lo = hi = zeroed(along(step.from))
-      through = 'one'
-      sense = until.reverse ? -1 : 1
+      if (until.kind === 'last') {
+        if (!cut) refuse('it runs to the far end of a body, which SolidWorks has for a cut only')
+        if (until.against !== 'all') this.oneBody()
+        through = 'all'
+        sense = until.reverse ? -1 : 1
+      } else if (until.kind === 'next') {
+        if (until.against !== 'all') this.oneBody()
+        through = 'next'
+        sense = until.reverse ? -1 : 1
+      } else if (until.kind === 'face') {
+        if (!end!.at) refuse('the face it runs up to has no point inside it to select it by')
+        face = end!.at
+        through = 'face'
+        sense = dot(sub(face!, step.origin), n) >= lo ? 1 : -1
+      } else refuse('it ends on a body found on the part, which SolidWorks would find another way')
     } else {
       const a = along(step.from)
       const b = along(step.to)
@@ -546,9 +582,20 @@ class Writer {
         ? `Set feat = Part.FeatureManager.FeatureCut4(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)`
         : `Set feat = Part.FeatureManager.FeatureExtrusion3(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, ${merge}, True, True, 0, 0, False)`
     let as: string
-    if (through) {
+    if (through === 'all') {
       lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense} < 0`, call(true, 'flip', 1, 0, '0', '0'), "' 1 = swEndCondThroughAll")
       as = 'a cut through all'
+    } else if (through === 'next') {
+      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense} < 0`, call(true, 'flip', 2, 0, '0', '0'), "' 2 = swEndCondUpToNext")
+      as = `${cut ? 'a cut' : 'an extrude'} up to the next face`
+    } else if (through === 'face') {
+      lines.push(
+        `Need SelFace(${pt(face!, this.upY)}, True, 1), "the face it runs up to was not found where ScanRuler had it"`,
+        `flip = SkDir(${d.xf}, ${nn}) * ${sense} < 0`,
+        call(true, 'flip', 4, 0, '0', '0'),
+        "' 4 = swEndCondUpToSurface, the face selected with mark 1",
+      )
+      as = `${cut ? 'a cut' : 'an extrude'} up to a face`
     } else if (shift !== 0 || lo === 0 || hi === 0) {
       // One way from the plane: along the normal from lo, against it to hi.
       const length = hi - lo
@@ -698,6 +745,154 @@ class Writer {
     return f.join ? 'a mirror of the body, joined' : 'a mirror of the body, a body of its own'
   }
 
+  // ---- features on faces and bodies, selected by where they lie ----------
+
+  /** The points inside a feature's faces the last build found, each the
+   *  place the macro selects its face at. */
+  private facePoints(f: Feature, count: number): Vec3[] {
+    const at = this.input.results?.[f.id]?.picks?.faces
+    if (!at || at.length !== count) refuse('the faces it takes are not known from the last build — build again')
+    if (at!.some((p) => p === null)) refuse('a face it takes has no point inside it to select it by')
+    return at as Vec3[]
+  }
+
+  private selectFaces(at: readonly Vec3[], mark: number, append: boolean): string[] {
+    return at.map((p, i) => `Need SelFace(${pt(p, this.upY)}, ${append || i > 0 ? 'True' : 'False'}, ${mark}), "a face was not found where ScanRuler had it"`)
+  }
+
+  private shell(f: Extract<Feature, { kind: 'shell' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'shell') return refuse('it did not resolve')
+    if (step.faces.length === 0) refuse('it is closed, hollow inside, and the macro opens a shell by its faces')
+    const note = this.input.results?.[f.id]?.note
+    if (note) refuse(`it was made its own way in ScanRuler (${note})`)
+    const at = this.facePoints(f, step.faces.length)
+    this.step(f.name, [
+      'EndSketch',
+      'Set q0 = Part.FeatureByPositionReverse(0)',
+      'Part.ClearSelection2 True',
+      ...this.selectFaces(at, 1, false),
+      `Part.InsertFeatureShell ${m(step.thickness)}, False`,
+      "' Thickness, Outward: the wall inside the body, as ScanRuler's; the faces to open selected with mark 1",
+      'Set feat = Part.FeatureByPositionReverse(0)',
+      'Need feat.Name <> q0.Name, "SolidWorks did not make it"',
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    return `a shell opening ${at.length} face${at.length === 1 ? '' : 's'}`
+  }
+
+  /** A draft: one SolidWorks draft for each angle its faces lean by, about
+   *  a plane laid on its neutral plane. Which way SolidWorks pulls is not
+   *  told by the plane, which it may face either way: the macro drafts one
+   *  way, and the other where the volume went the way ScanRuler's did not. */
+  private draft(f: Extract<Feature, { kind: 'draft' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'draft') return refuse('it did not resolve')
+    const picks = this.input.results?.[f.id]?.picks
+    const count = step.faces.length + (step.groups ?? []).reduce((n, g) => n + g.faces.length, 0)
+    if (!picks?.neutral || !picks.angles || picks.volumeChange === undefined) refuse('its faces and neutral plane are not known from the last build — build again')
+    const faces = this.input.results?.[f.id]?.picks?.faces
+    if (!faces || faces.length > count || faces.length !== picks!.angles!.length) refuse('the faces it takes are not known from the last build — build again')
+    if (faces!.some((p) => p === null)) refuse('a face it takes has no point inside it to select it by')
+    const plane = this.plane({ origin: picks!.neutral!.origin, normal: picks!.neutral!.normal }, f.name)
+    // Faces by the angle they lean at, the sign apart: SolidWorks takes a
+    // positive angle, the side it leans to told by FlipDir.
+    const groups = new Map<string, { deg: number; neg: boolean; at: Vec3[] }>()
+    picks!.angles!.forEach((deg, i) => {
+      const key = `${Math.abs(deg).toFixed(9)}|${deg < 0}`
+      const g = groups.get(key) ?? { deg: Math.abs(deg), neg: deg < 0, at: [] }
+      g.at.push(faces![i]!)
+      groups.set(key, g)
+    })
+    if ([...groups.values()].some((g) => !(g.deg > 1e-9))) refuse('it leans a face by no angle')
+    const made = [...groups.values()].map((_, i) => `dr${f.id}_${i}`)
+    const once = (): string[] =>
+      [...groups.values()].flatMap((g, i) => [
+        'Part.ClearSelection2 True',
+        `Need ${this.selectPlane(plane, false, 1)}, "the neutral plane was not selected"`,
+        ...this.selectFaces(g.at, 2, true),
+        `Set ${made[i]} = Part.FeatureManager.InsertMultiFaceDraft(${rad(g.deg)}, ${g.neg ? 'Not flip' : 'flip'}, False, 1, False, False)`,
+        "' Angle, FlipDir, EdgeDraft, PropType 1 = along tangent faces, as the kernel leans them; IsStepDraft, IsBodyDraft; the neutral plane mark 1, the faces mark 2",
+        `Need Not ${made[i]} Is Nothing, "SolidWorks did not make it"`,
+      ])
+    const want = picks!.volumeChange!
+    const lines = [
+      'EndSketch',
+      `Dim ${made.join(' As Object, ')} As Object`,
+      'd1 = VolumeOf(Part)',
+      // A first guess, which the volume then checks.
+      'flip = False',
+      ...once(),
+    ]
+    // A change too small to tell the way by is left as it came.
+    if (Math.abs(want) > 1e-3) {
+      lines.push(
+        'v = (VolumeOf(Part) - d1) * 1000000000',
+        `If v * ${lit(want)} < 0 Then`,
+        ...made.map((d, i) => `    Need ${d}.Select2(${i > 0 ? 'True' : 'False'}, 0), "a draft made the wrong way was not selected"`),
+        '    Part.EditDelete',
+        '    flip = Not flip',
+        ...once().map((l) => `    ${l}`),
+        'End If',
+      )
+    }
+    lines.push(...made.map((d, i) => `NameAs ${d}, ${this.name(made.length === 1 ? f.name : `${f.name} ${i + 1}`)}`), `Set feat = ${made[made.length - 1]}`)
+    this.step(f.name, lines)
+    return made.length === 1 ? 'a draft' : `${made.length} drafts, one for each angle`
+  }
+
+  /** A combine: its body and its tools found by a point on each that lies
+   *  on no other body, and combined as SolidWorks' Combine does. */
+  private combine(f: Extract<Feature, { kind: 'boolean' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'boolean') return refuse('it did not resolve')
+    if (step.keep) refuse('it keeps its tools as bodies, and SolidWorks\' Combine uses them up')
+    const picks = this.input.results?.[f.id]?.picks
+    const tools = toolsOf(step)
+    if (!picks || picks.body === undefined || !picks.tools || picks.tools.length !== tools.length) refuse('a body or a tool is in pieces, or not known from the last build — build again')
+    if (picks!.body === null || picks!.tools!.some((p) => p === null)) refuse('a body it combines has no point that lies on it alone to select it by')
+    const v = `cb${f.id}`
+    const all = [picks!.body!, ...(picks!.tools as Vec3[])]
+    const lines = ['EndSketch', `Dim ${v}(${all.length - 1}) As Object`, `Dim ${v}t As Variant`]
+    all.forEach((p, i) => lines.push(`Set ${v}(${i}) = BodyAt(${pt(p, this.upY)})`, `Need Not ${v}(${i}) Is Nothing, "${i === 0 ? 'the body' : 'a tool'} was not found where ScanRuler had it"`))
+    const toolList = (from: number) => `Array(${all.slice(from).map((_, i) => `${v}(${i + from})`).join(', ')})`
+    if (step.op === 'cut') {
+      lines.push(`${v}t = ${toolList(1)}`, `Set feat = Part.FeatureManager.InsertCombineFeature(15902, ${v}(0), ${v}t)`, "' 15902 = SWBODYCUT: the body, then the tools")
+    } else {
+      const code = step.op === 'join' ? 15903 : 15901
+      lines.push(`${v}t = ${toolList(0)}`, `Set feat = Part.FeatureManager.InsertCombineFeature(${code}, Nothing, ${v}t)`, `' ${code} = ${step.op === 'join' ? 'SWBODYADD' : 'SWBODYINTERSECT'}: every body among the tools`)
+    }
+    lines.push('Part.ClearSelection2 True', 'Need Not feat Is Nothing, "SolidWorks did not make it"', `NameAs feat, ${this.name(f.name)}`)
+    this.step(f.name, lines)
+    for (const t of tools) this.makers.delete(t)
+    return step.op === 'join' ? 'a combine, added' : step.op === 'cut' ? 'a combine, subtracted' : 'a combine, common'
+  }
+
+  /** A cut by a plane: a sketch on the plane larger than any part, cut
+   *  through all on the side that goes. */
+  private cutPlane(f: Extract<Feature, { kind: 'cutPlane' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'cutPlane') return refuse('it did not resolve')
+    this.oneBody()
+    const n = normalize(step.plane.normal)
+    if (!n) return refuse('its plane has no direction')
+    const u = anyPerpendicular(n)
+    const frame: SectionFrame = { origin: step.plane.origin, normal: n, basisU: u, basisV: cross(n, u) }
+    const h = CUT_PLANE_HALF_MM
+    const c: Vec2[] = [[-h, -h], [h, -h], [h, h], [-h, h]]
+    const d = this.sketch(`${f.name} profile`, frame, c.map((a, i) => ({ kind: 'line', id: i + 1, a, b: c[(i + 1) % 4] })))
+    d.used = true
+    // Away from the side kept.
+    const away = this.dir([-n[0] * step.keep, -n[1] * step.keep, -n[2] * step.keep])
+    this.step(f.name, [
+      'EndSketch',
+      'Part.ClearSelection2 True',
+      `Need ${d.feature}.Select2(False, 0), "the sketch was not selected"`,
+      `flip = SkDir(${d.xf}, ${away}) < 0`,
+      'Set feat = Part.FeatureManager.FeatureCut4(True, False, flip, 1, 0, 0, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)',
+      "' 1 = swEndCondThroughAll",
+      'Need Not feat Is Nothing, "SolidWorks did not make it"',
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    return 'a cut through all from the plane'
+  }
+
   // ---- the end -------------------------------------------------------------
 
   private fallback(at: string): void {
@@ -759,7 +954,6 @@ const WHY_NOT: Partial<Record<Feature['kind'], string>> = {
   sweep: 'a sweep is not written yet',
   moveFace: 'a moved face is not written yet',
   deleteFace: 'a deleted face is not written yet',
-  shell: 'a shell needs its faces picked on the part, which the macro does not do yet',
   pattern: 'a pattern needs its bodies and axis picked on the part, which the macro does not do yet',
   thread: 'a modelled thread is not written yet',
   import: 'an imported STEP body comes over with the bodies',
@@ -767,9 +961,6 @@ const WHY_NOT: Partial<Record<Feature['kind'], string>> = {
   extract: 'a body taken from a measured element is not written yet',
   sheet: 'a sheet is not written yet',
   thicken: 'a thickened sheet is not written yet',
-  boolean: 'a boolean between bodies needs them picked on the part, which the macro does not do yet',
-  cutPlane: 'a cut by a plane is not written yet',
-  draft: 'a draft needs its faces picked on the part, which the macro does not do yet',
   offsetBody: 'an offset body is not written yet',
 }
 
@@ -1338,6 +1529,42 @@ Function SelEdge(ByVal x As Double, ByVal y As Double, ByVal z As Double, append
     If e Is Nothing Then Exit Function
     c = e.GetClosestPointOn(x, y, z)
     SelEdge = (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 < 0.000001 ^ 2
+End Function`,
+  ],
+  [
+    'SelFace',
+    `
+Function SelFace(ByVal x As Double, ByVal y As Double, ByVal z As Double, append As Boolean, mark As Long) As Boolean
+    ' The face a point lies inside, selected with a mark, and only that: a
+    ' face that merely passes near is not taken.
+    Dim n As Long
+    Dim fc As Object
+    Dim c As Variant
+    SelFace = False
+    If Not Part.Extension.SelectByID2("", "FACE", x, y, z, append, mark, Nothing, 0) Then Exit Function
+    n = Part.SelectionManager.GetSelectedObjectCount2(-1)
+    Set fc = Part.SelectionManager.GetSelectedObject6(n, -1)
+    If fc Is Nothing Then Exit Function
+    c = fc.GetClosestPointOn(x, y, z)
+    SelFace = (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 < 0.000001 ^ 2
+End Function`,
+  ],
+  [
+    'BodyAt',
+    `
+Function BodyAt(ByVal x As Double, ByVal y As Double, ByVal z As Double) As Object
+    ' The solid body whose face a point lies inside; Nothing where none.
+    Dim fc As Object
+    Dim c As Variant
+    Set BodyAt = Nothing
+    Part.ClearSelection2 True
+    If Not Part.Extension.SelectByID2("", "FACE", x, y, z, False, 0, Nothing, 0) Then Exit Function
+    Set fc = Part.SelectionManager.GetSelectedObject6(1, -1)
+    Part.ClearSelection2 True
+    If fc Is Nothing Then Exit Function
+    c = fc.GetClosestPointOn(x, y, z)
+    If (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 >= 0.000001 ^ 2 Then Exit Function
+    Set BodyAt = fc.GetBody
 End Function`,
   ],
   [

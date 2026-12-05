@@ -36,7 +36,7 @@ import { constrainCylinder, constrainPlane, cylinderPatch, planePatch, type Cons
 import { surfaceOfMeshes } from './liveMap'
 import { describeEdge, describeFace, edgeDistance, faceDistance, matchEdge, matchFace, matchTolerance, type MatchTolerance, splitEdges, tangentChain, type EdgeFingerprint, type FaceFingerprint } from './topo'
 import { livePicks, runStoredWhere, sharpBySurfaces, type StoredPick, whereWords } from './where'
-import { type Body, bodyBrief, type BodyCheck, type BodyStep, boxesMeet, type BuildResult, type BuildSteps, type BuiltBody, type Diagnosis, diagonalOf, type DrawnBody, type DrawnBuild, type EdgeBrief, type EdgeInfo, type FaceInfo, type FeatureResult, type FilletTries, type FilletTry, halton, type KeptBuild, type Look, meshBox, meshDeflection, type Overlap, pickEach, type PlacedSketch, type PrefixNode, type PreviewResult, type PreviewStep, type RoundTrip, type RoundTripFind, type SketchStep, type Snapshot, type SolidStep, SPLIT_SAMPLES, stepKeys, surfaceMeshDeflection, SURFACE_TRIANGLES, type OffScanReport, type SurfaceReport, type TrimReport } from './buildTypes'
+import { type Body, bodyBrief, type BodyCheck, type BodyStep, boxesMeet, type BuildResult, type BuildSteps, type BuiltBody, type Diagnosis, diagonalOf, type DrawnBody, type DrawnBuild, type EdgeBrief, type EdgeInfo, type FaceInfo, type FeaturePicks, type FeatureResult, type FilletTries, type FilletTry, halton, type KeptBuild, type Look, meshBox, meshDeflection, type Overlap, pickEach, type PlacedSketch, type PrefixNode, type PreviewResult, type PreviewStep, type RoundTrip, type RoundTripFind, type SketchStep, type Snapshot, type SolidStep, SPLIT_SAMPLES, stepKeys, surfaceMeshDeflection, SURFACE_TRIANGLES, type OffScanReport, type SurfaceReport, type TrimReport } from './buildTypes'
 import { cylinderSolid, primitiveSolid } from './primitives'
 import { buriedReach, extrudeUpTo, fuseAll, outlineOf, reachAlong, taperedPrism, taperLimitOf, taperRefusal, trimByPlanes } from './buildExtrude'
 import { NOTHING, noteRead, ReadMap, readsStand, ReadSet, replay, type StateName, type StepReads } from './buildReads'
@@ -64,6 +64,10 @@ export { type BodyBrief, type BodyCheck, type BodyStep, type BuildResult, type B
 
 /** How far out of the face a hole drilled into one starts, mm. */
 const HOLE_LEAD_MM = 0.01
+
+/** How far a point that names a body for the export for SolidWorks keeps
+ *  from every other body: farther than SolidWorks' selection reaches. */
+const PICK_CLEAR_MM = 0.01
 
 /** How many picks found again only loosely a row names. */
 const LOOSE_NAMED = 4
@@ -218,6 +222,9 @@ export class Builder {
    *  boolean accepted on a second try, a pick found by where it lies —
    *  joined into its result's warning (playFrom). */
   private stepWarnings: string[] = []
+  /** Where the export for SolidWorks selects what the step playing worked
+   *  on — see FeaturePicks; put on its result (playFrom). */
+  private stepPicks: FeaturePicks | null = null
   /** The step the kernel trapped on, by its id — the build stops there and
    *  the kernel is not asked anything more (reService.ts). */
   trappedOn: number | null = null
@@ -2257,6 +2264,18 @@ export class Builder {
     return `${tried}; ${bodies.length === 2 ? 'both bodies check' : 'every body checks'} valid alone, so the trouble is where they meet — faces flush on one another or touching along a line: make them overlap, or move one a hair`
   }
 
+  /** Points the export for SolidWorks selects the step's faces and bodies
+   *  by, merged into the step's picks. Only read, never needed by the
+   *  build: what the kernel cannot say leaves the pick out, and the export
+   *  falls back where it needs it — a trap is the kernel's, and goes on. */
+  private pick(read: () => FeaturePicks): void {
+    try {
+      this.stepPicks = { ...this.stepPicks, ...read() }
+    } catch (e) {
+      if (isTrap(e)) throw e
+    }
+  }
+
   /** Where a draft's neutral plane lies and which way it pulls: a face of
    *  the body — the body lying behind it, the faces leaning in as they go
    *  into it — or a plane given. */
@@ -2312,6 +2331,7 @@ export class Builder {
       case 'shell': {
         const found = this.findFaces(step.body, step.faces, step.id, { asked: step.facesWhere })
         if ('lost' in found) throw new Error(`The face this shell opens is gone (was: ${found.lost}).`)
+        this.pick(() => ({ faces: k.pointsInFaces(body.shape, found.hashes) }))
         return k.shellTracked(body.shape, found.hashes, step.thickness)
       }
       case 'fillet':
@@ -2437,6 +2457,15 @@ export class Builder {
         const held = !each && tools.length > 1 ? k.fuseAll(tools.map((t) => t.shape)) : null
         const tool = held ?? tools[0].shape
         const others = this.bodyFamily(step).slice(1).map((id) => this.bodyBefore(step.id, id)).filter((b): b is Body => b !== undefined && !b.surface)
+        // Each body and tool one piece: SolidWorks has a body for every
+        // piece, and a point names one.
+        if (others.length === 0 && family.length === toolsOf(step).length) {
+          this.pick(() => {
+            const solids = [...this.bodies.values()].filter((b) => !b.surface)
+            const alone = (b: Body) => k.pointOnBodyAlone(b.shape, solids.filter((o) => o !== b).map((o) => o.shape), PICK_CLEAR_MM)
+            return { body: alone(body), tools: tools.map(alone) }
+          })
+        }
         const heldBody = others.length > 0 ? k.fuseAll([body.shape, ...others.map((b) => b.shape)]) : null
         const into: Body = heldBody ? { ...body, shape: heldBody } : body
         try {
@@ -2462,11 +2491,15 @@ export class Builder {
         const picks = this.draftPicks(step)
         if ('lost' in picks) throw new Error(`A face this draft leans is gone (was: ${picks.lost}).`)
         const skipped: number[] = []
+        this.pick(() => ({ faces: k.pointsInFaces(body.shape, picks.hashes), angles: picks.angles.map((a) => (a * 180) / Math.PI), neutral: { origin, normal: pull } }))
         const shape = k.draftFaces(body.shape, picks.hashes, origin, pull, picks.angles, skipped)
         if (skipped.length > 0) {
           const named = skipped.map((i) => describeFace(picks.refs[i]))
           this.stepWarnings.push(`${skipped.length === 1 ? 'A face' : `${skipped.length} faces`} picked already leaned by ${skipped.length === 1 ? 'its' : 'their'} angle — drafted along with a tangent neighbour before ${skipped.length === 1 ? 'it' : 'them'} — and ${skipped.length === 1 ? 'was' : 'were'} passed over: ${named.join('; ')}.`)
         }
+        // SolidWorks is told the way a draft leans by which way the volume
+        // went; one with faces passed over is not drafted alike there.
+        if (skipped.length === 0) this.pick(() => ({ volumeChange: k.volume(shape) - k.volume(body.shape) }))
         return { shape, history: this.geometricHistory(all, shape) }
       }
       case 'moveFace': {
@@ -3490,6 +3523,7 @@ export class Builder {
     const met = this.edgesInPlay?.rounds ? { ...this.edgesInPlay.rounds, count: this.edgesInPlay.count } : undefined
     // What the tries left for a step's row, no step played them.
     this.stepWarnings = []
+    this.stepPicks = null
     this.edgesInPlay = null
     return { tries, ...(crashed !== undefined ? { crashed } : {}), ...(met ? { rounds: met } : {}) }
   }
@@ -3527,6 +3561,7 @@ export class Builder {
         const uncut = cutting ? new Map(this.bodies) : null
         read = this.reading = new Map()
         this.stepWarnings = []
+        this.stepPicks = null
         this.edgesInPlay = null
         const started = performance.now()
         try {
@@ -3550,6 +3585,10 @@ export class Builder {
         if (this.stepWarnings.length > 0) {
           const result = [...into.results].reverse().find((r) => r.id === steps[i].id)
           if (result?.status === 'ok') result.warning = [...new Set(this.stepWarnings)].join(' ')
+        }
+        if (this.stepPicks) {
+          const result = [...into.results].reverse().find((r) => r.id === steps[i].id)
+          if (result?.status === 'ok') result.picks = this.stepPicks
         }
         if (reuse) this.timed(keys[i], ms)
       }
@@ -4559,6 +4598,7 @@ export class Builder {
       const body = this.bodyBefore(step.id, step.until.body)
       const f = body && k.faces(body.shape).find((x) => x.hash === found.hashes[0])
       if (!body || !f) throw new Error('The face this extrusion reaches to is not on the body.')
+      this.pick(() => ({ end: { at: k.pointsInFaces(body.shape, [f.hash])[0], ...(f.kind === 'plane' ? { plane: { origin: f.centroid, normal: f.dir } } : {}) } }))
       if (f.kind !== 'plane') return this.extrudeToShape(step, faces, body, f, false)
       toFace = { origin: f.centroid, normal: f.dir }
       planes.push(toFace)

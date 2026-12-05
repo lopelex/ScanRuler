@@ -11,7 +11,8 @@ import { describe, expect, it } from 'vitest'
 import type { WorldAxis } from '../../../src/core/section/frame'
 import type { Vec2 } from '../../../src/core/flat/types'
 import type { Constraint, SketchEntity } from '../core/sketch'
-import type { ExtrudeExtent, ExtrudeFeature, Feature, ResolveContext, RevolveFeature, SketchFeature } from '../core/features'
+import type { ExtrudeExtent, ExtrudeFeature, FaceRef, Feature, ResolveContext, RevolveFeature, SketchFeature } from '../core/features'
+import type { FeaturePicks, FeatureResult } from '../core/buildTypes'
 import { findRegions } from '../core/regions'
 import { resolvePlaneFrame } from '../core/resolve'
 import { macroBytes } from '../../../src/core/solidworks'
@@ -339,5 +340,100 @@ describe('what the second review found', () => {
   it('names features as SolidWorks takes them', () => {
     const t = translate([sketch(1, 'A/B: "x"@1', 'z', 0, [{ id: 1, kind: 'circle', c: [0, 0], r: 5 }])])
     expect(t.macro).toContain('"A-B- -x--1"')
+  })
+})
+
+describe('features on faces and bodies, selected where the build found them', () => {
+  const block = () => {
+    const rect = rectangle(1, [0, 0], [10, 10])
+    return sketch(1, 'Base', 'z', 0, rect.entities, rect.constraints)
+  }
+  const face = (centroid: [number, number, number], dir: [number, number, number]): FaceRef => ({ kind: 'plane', centroid, dir, area: 100, origin: 2 })
+  const ok = (id: number, picks: FeaturePicks): Record<number, FeatureResult> => ({ [id]: { id, status: 'ok', picks } })
+
+  it('opens a shell at points inside its faces, turned and in metres', () => {
+    const s = block()
+    const shell: Feature = { id: 3, kind: 'shell', name: 'Shell 3', body: 2, faces: [face([5, 5, 5], [0, 0, 1])], thickness: 1.5, visible: true }
+    const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), shell], true, { results: ok(3, { faces: [[5, 5, 5]] }) })
+    expect(t.fallbackAt).toBeNull()
+    const st = stepOf(t.macro, 'Shell 3')
+    expect(st).toContain('Need SelFace(0.005, 0.005, -0.005, False, 1)')
+    expect(st).toContain('Part.InsertFeatureShell 0.0015, False')
+    expect(t.macro).toContain('Function SelFace(')
+  })
+
+  it('falls back on a shell whose faces the last build did not place', () => {
+    const s = block()
+    const shell: Feature = { id: 3, kind: 'shell', name: 'Shell 3', body: 2, faces: [face([5, 5, 5], [0, 0, 1])], thickness: 1, visible: true }
+    const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), shell])
+    expect(t.fallbackAt).toBe('Shell 3')
+    expect(t.untranslated[0].why).toMatch(/build again/)
+  })
+
+  it('drafts about a plane, one draft for each angle, the way checked by the volume', () => {
+    const s = block()
+    const draft: Feature = { id: 3, kind: 'draft', name: 'Draft 3', body: 2, neutral: { kind: 'world', axis: 'z', offset: 0 }, faces: [face([0, 5, 2.5], [-1, 0, 0]), face([10, 5, 2.5], [1, 0, 0])], angleDeg: 3, groups: [{ faces: [face([5, 0, 2.5], [0, -1, 0])], angleDeg: 5 }], visible: true }
+    const picks: FeaturePicks = { faces: [[0, 5, 2.5], [10, 5, 2.5], [5, 0, 2.5]], angles: [3, 3, 5], neutral: { origin: [0, 0, 0], normal: [0, 0, 1] }, volumeChange: -12.5 }
+    const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), draft], true, { results: ok(3, picks) })
+    expect(t.fallbackAt).toBeNull()
+    expect(t.translated.at(-1)!.as).toBe('2 drafts, one for each angle')
+    const st = stepOf(t.macro, 'Draft 3')
+    expect(st).toContain('StdPlane(1).Select2(False, 1)')
+    expect(st).toContain('Need SelFace(0, 0.0025, -0.005, True, 2)')
+    expect(st.split('InsertMultiFaceDraft(').length - 1).toBe(4)
+    expect(st).toContain('If v * -12.5 < 0 Then')
+    expect(st).toContain('Part.EditDelete')
+    expect(st).toContain('flip = Not flip')
+  })
+
+  it('combines bodies found by a point on each', () => {
+    const s = block()
+    const tool = sketch(4, 'Tool', 'z', 0, [{ id: 1, kind: 'circle', c: [10, 10], r: 3 }])
+    const cut: Feature = { id: 6, kind: 'boolean', name: 'Combine 6', op: 'cut', body: 2, tool: 5, visible: true }
+    const features = [s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), tool, extrude(5, tool, { kind: 'distance', from: 0, to: 8 }, 'new'), cut]
+    const t = translate(features, true, { results: ok(6, { body: [1, 1, 5], tools: [[10, 10, 8]] }) })
+    expect(t.fallbackAt).toBeNull()
+    const st = stepOf(t.macro, 'Combine 6')
+    expect(st).toContain('Set cb6(0) = BodyAt(0.001, 0.005, -0.001)')
+    expect(st).toContain('Set cb6(1) = BodyAt(0.01, 0.008, -0.01)')
+    expect(st).toContain('InsertCombineFeature(15902, cb6(0), cb6t)')
+    const join = translate(features.map((f) => (f.id === 6 ? { ...cut, op: 'join' as const } : f)), true, { results: ok(6, { body: [1, 1, 5], tools: [[10, 10, 8]] }) })
+    expect(stepOf(join.macro, 'Combine 6')).toContain('cb6t = Array(cb6(0), cb6(1))')
+    expect(stepOf(join.macro, 'Combine 6')).toContain('InsertCombineFeature(15903, Nothing, cb6t)')
+    // A tool kept as a body is not what SolidWorks' Combine does.
+    const kept = translate(features.map((f) => (f.id === 6 ? { ...cut, keep: true } : f)), true, { results: ok(6, { body: [1, 1, 5], tools: [[10, 10, 8]] }) })
+    expect(kept.fallbackAt).toBe('Combine 6')
+  })
+
+  it('cuts by a plane through all on the side that goes', () => {
+    const s = block()
+    const cut: Feature = { id: 3, kind: 'cutPlane', name: 'Cut 3', body: 2, plane: { kind: 'world', axis: 'z', offset: 3 }, keep: -1, visible: true }
+    const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), cut])
+    expect(t.fallbackAt).toBeNull()
+    const st = stepOf(t.macro, 'Cut 3')
+    // Below the plane is kept: the cut goes up, SolidWorks' +Y.
+    expect(st).toMatch(/flip = SkDir\(xf\d+, 0, 1, 0\) < 0/)
+    expect(st).toMatch(/FeatureCut4\(True, False, flip, 1, 0,/)
+    expect(t.macro).toContain('SkLine(')
+    expect(t.macro).toMatch(/SkLine\(xf\d+, -5, 0\.003, /)
+  })
+
+  it('extrudes up to the next face, and up to a face as its plane or as itself', () => {
+    const s = block()
+    const top = sketch(3, 'Top', 'z', 20, [{ id: 1, kind: 'circle', c: [5, 5], r: 2 }])
+    const base = [s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), top]
+    const next = translate([...base, extrude(4, top, { kind: 'toNext', from: 0, reverse: true }, 'join')])
+    expect(next.fallbackAt).toBeNull()
+    expect(stepOf(next.macro, 'Extrude 4')).toMatch(/FeatureExtrusion3\(True, False, flip, 2, 0,/)
+    expect(stepOf(next.macro, 'Extrude 4')).toContain('* -1 < 0')
+    const toFace = (picks: FeaturePicks) => translate([...base, extrude(4, top, { kind: 'toFace', from: 0, body: 2, face: face([5, 5, 5], [0, 0, 1]) }, 'join')], true, { results: ok(4, picks) })
+    const flat = toFace({ end: { at: [5, 5, 5], plane: { origin: [5, 5, 5], normal: [0, 0, 1] } } })
+    expect(flat.fallbackAt).toBeNull()
+    expect(stepOf(flat.macro, 'Extrude 4')).toMatch(/FeatureExtrusion3\(True, False, flip, 0, 0, 0\.015, 0,/)
+    const curved = toFace({ end: { at: [5, 5, 7] } })
+    const st = stepOf(curved.macro, 'Extrude 4')
+    expect(st).toContain('Need SelFace(0.005, 0.007, -0.005, True, 1)')
+    expect(st).toMatch(/FeatureExtrusion3\(True, False, flip, 4, 0,/)
+    expect(toFace({}).fallbackAt).toBe('Extrude 4')
   })
 })
