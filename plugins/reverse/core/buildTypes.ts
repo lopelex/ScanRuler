@@ -77,6 +77,9 @@ export interface FeatureResult {
    *  chain, the ones tangent to them — as they were before it: where each
    *  ran, how long, a circle's radius. */
   edges?: EdgeBrief[]
+  /** Where the export for SolidWorks selects what the feature worked on,
+   *  as it stood before it — see FeaturePicks. */
+  picks?: FeaturePicks
   /** What a surface fit reports: how the surface sits on its region. */
   surface?: SurfaceReport
   /** A surface fit refused for running away: the points that are not its
@@ -120,6 +123,35 @@ export interface FeatureResult {
 export interface Diagnosis {
   message: string
   where: Float32Array[]
+}
+
+/** Points the export for SolidWorks selects a feature's faces and bodies
+ *  by, each read on the part as it stood before the feature: a macro has
+ *  no face hashes, only places on the part (solidworksFeatures.ts). A
+ *  point is null where none could be placed; the export then falls back. */
+export interface FeaturePicks {
+  /** A point inside each face the feature took — a shell's open faces, a
+   *  draft's leaned faces — in the order the feature lists them. */
+  faces?: (Vec3 | null)[]
+  /** A draft's neutral plane and the way it pulls, found on the body
+   *  where it is a face of it: SolidWorks is given it as a plane. */
+  neutral?: { origin: Vec3; normal: Vec3 }
+  /** A draft's angle for each of `faces`, degrees: one feature may lean
+   *  groups of faces by angles of their own. */
+  angles?: number[]
+  /** The face an extrude runs up to: a point inside it and, for a flat
+   *  one, its plane. */
+  end?: { at: Vec3 | null; plane?: { origin: Vec3; normal: Vec3 } }
+  /** A combine's body and each of its tools: a point on each one's skin
+   *  that lies on no other body. Absent where one is in pieces. */
+  body?: Vec3 | null
+  tools?: (Vec3 | null)[]
+  /** The change in the body's volume the feature made, mm³: what tells
+   *  which way a draft leaned in SolidWorks. */
+  volumeChange?: number
+  /** Why the points were not taken, where building again would not
+   *  change it: the export says so rather than "build again". */
+  why?: string
 }
 
 /** An edge in a few numbers, for a result to list. */

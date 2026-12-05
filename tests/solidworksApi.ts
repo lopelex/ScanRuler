@@ -59,6 +59,8 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   InsertAxis2: { on: 'IModelDoc2', args: 'b' },
   SketchAddConstraints: { on: 'IModelDoc2', args: 's' },
   ViewZoomtofit2: { on: 'IModelDoc2', args: '' },
+  // Thickness, Outward; the faces to open selected with mark 1.
+  InsertFeatureShell: { on: 'IModelDoc2', args: 'db' },
   GetBodies2: { on: 'IPartDoc', args: 'ib', values: { 0: [-1, 0, 1, 2, 3, 4, 5, 6, 7] } },
 
   // IModelDocExtension
@@ -91,6 +93,17 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // swChamferType_e.
   InsertFeatureChamfer: { on: 'IFeatureManager', args: 'iidddddd', values: { 1: [1, 2, 3, 16] } },
   InsertMirrorFeature2: { on: 'IFeatureManager', args: 'bbbbi' },
+  // Not read from the help page itself (it renders by script, out of reach
+  // here) but from its summaries and SolidWorks' examples: InsertFeatureShell,
+  // InsertMultiFaceDraft, InsertCombineFeature and IFace2's GetBody and
+  // GetClosestPointOn. Check them against the help before trusting them more.
+  // Angle, FlipDir, EdgeDraft, PropType (swDraftFacePropagationType_e:
+  // none 0, along tangent 1, all faces 2, inner 3, outer 4), IsStepDraft,
+  // IsBodyDraft; the neutral plane mark 1, the faces mark 2.
+  InsertMultiFaceDraft: { on: 'IFeatureManager', args: 'dbbibb', values: { 3: [0, 1, 2, 3, 4] } },
+  // OperationType (swBodyOperationType_e: SWBODYINTERSECT 15901, SWBODYCUT
+  // 15902, SWBODYADD 15903), MainBody, ToolBodies.
+  InsertCombineFeature: { on: 'IFeatureManager', args: 'ioo', values: { 0: [15901, 15902, 15903] } },
   InsertRefPlane: {
     on: 'IFeatureManager',
     args: 'ididid',
@@ -143,7 +156,8 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   SystemValue: { on: 'IDimension', args: '' },
 
   // Geometry and maths
-  GetClosestPointOn: { on: 'IEdge', args: 'ddd' },
+  GetClosestPointOn: { on: 'IEdge, IFace2', args: 'ddd' },
+  GetBody: { on: 'IFace2', args: '' },
   CreateVector: { on: 'IMathUtility', args: 'o' },
   MultiplyTransform: { on: 'IMathPoint', args: 'o' },
   ArrayData: { on: 'IMathPoint', args: '' },

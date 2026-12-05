@@ -30,7 +30,7 @@ import { type OcctLike, type XcafReader, type XYZ } from './occtTypes'
 import { circleThrough, edgeKindOf, faceKindOf, finePath, parseHistory, partName, sameFace, stepColor, vec, xyz } from './kernelMath'
 import { loopMiddle, rectangleLoop } from './loops'
 import { draftFaces, moveFace, offsetFacesTracked } from './kernelFaces'
-import { asSolid, booleanFuzz, bothFaceHashes, FUZZY_COARSE_MM, fuzzyBooleans, HASH_BOUND, isTrap, keepingSplits, KernelError, readFace, run, tracked, tracedHistory, withSubShapes } from './kernelOps'
+import { asSolid, booleanFuzz, bothFaceHashes, FUZZY_COARSE_MM, fuzzyBooleans, HASH_BOUND, isTrap, keepingSplits, KernelError, pointInside, readFace, run, tracked, tracedHistory, withSubShapes } from './kernelOps'
 import { fullWidth } from './kernelRounds'
 import { collapsesInward, type FaceOffsetLimit, faceOffsetLimits, mostSpecific, offsetFault, onCopy, rawRefusal, shellByOffsetCut, shellPlain, shellSharpInside } from './kernelShell'
 import { checkVolume, meshEveryFace, meshVolume } from './kernelMesh'
@@ -1451,6 +1451,41 @@ export class ReKernel {
         for (const f of handles) this.occt.release(f)
       }
     })
+  }
+
+  /** A point inside each face named, by hash: inside its edges, not only
+   *  on its surface as facePoints' middle may be — the middle of a ring is
+   *  its hole. What the export for SolidWorks selects a face by. Null for
+   *  a face too thin to place one in, or not on the shape. */
+  pointsInFaces(shape: Shape, hashes: readonly number[]): (Vec3 | null)[] {
+    return run('Reading the faces', () =>
+      hashes.map((h) => {
+        try {
+          return withSubShapes(this.occt, shape, 'face', [h], ([f]) => {
+            const p = pointInside(this.occt, f)
+            return p ? vec(p) : null
+          })
+        } catch {
+          return null
+        }
+      }),
+    )
+  }
+
+  /** A point on a solid's skin that lies on none of `others` — farther
+   *  than `clear` from each — so that it names this body alone where they
+   *  touch: tried on the largest faces first. Null where every face tried
+   *  touches another body. */
+  pointOnBodyAlone(shape: Shape, others: readonly Shape[], clear: number): Vec3 | null {
+    const faces = this.faces(shape)
+      .slice()
+      .sort((a, b) => b.area - a.area)
+      .slice(0, 6)
+    for (const f of faces) {
+      const [p] = this.pointsInFaces(shape, [f.hash])
+      if (p && others.every((o) => this.distanceToPoint(o, p) > clear)) return p
+    }
+    return null
   }
 
   // ---- reading the topology --------------------------------------------------------

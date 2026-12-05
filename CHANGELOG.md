@@ -32,6 +32,15 @@ saves carry the same number as `appVersion`. How a release is cut is in
   The macros have not yet been run in SolidWorks; a part that does not come
   over as it should is worth a report. The agent commands are
   `export.solidworks` and `reverse_export_solidworks`.
+- **More features come over to SolidWorks** (2026-12-05). The macro from
+  Reverse engineer's **Export for SolidWorks** now also writes shells, drafts,
+  combines, cuts by a plane, and extrudes up to the next face or up to a face,
+  where before it opened the STEP bodies from them on. It selects their faces
+  and bodies at points the last build found on them, so build before you
+  export. A draft is written once for each angle its faces lean at, and its
+  direction is checked by the change in volume. Not yet: patterns, a shell
+  that stays closed, a combine that keeps its tools, a body in several
+  pieces.
 
 ## 0.12.3 — 2026-12-03
 
