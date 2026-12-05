@@ -1480,7 +1480,7 @@ export class ReKernel {
     const faces = this.faces(shape)
       .slice()
       .sort((a, b) => b.area - a.area)
-      .slice(0, 12)
+      .slice(0, 6)
     for (const f of faces) {
       const [p] = this.pointsInFaces(shape, [f.hash])
       if (p && others.every((o) => this.distanceToPoint(o, p) > clear)) return p

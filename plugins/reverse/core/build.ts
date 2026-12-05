@@ -18,7 +18,7 @@
 import type { NominalSurface } from '../../../src/core/deviation/surface'
 import { emptyHit } from '../../../src/core/deviation/surface'
 import type { Vec3 } from '../../../src/core/types'
-import { addScaled, cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
+import { add, addScaled, cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
 import { frameKey, sketchFrameOn } from '../../../src/core/section/frame'
 import { bodyMaker, farReach, frameMap, ISLAND_IDS, islandId, liftPoint, liftRegions, loftProfile, moveProfiles, profileMiddle, profilesMeetAxis, profileSpan, routeSweepGeometry, sketchPieces, sweepPath, toolsOf, type BuildStep, type VariableEdge, type FaceProfile, type PlaneGeometry, type TrimPrimitive } from './features'
 import { grazingJoinsWords, lostPickWords, mendNearTangent, mendPoles, mendWords, type NearTangentJoin, openEndsWords, poleWords, profileAcrossAxis } from './profiles'
@@ -2446,7 +2446,10 @@ export class Builder {
         // A solid tool stays a body as it was, as with keep: a second sheet
         // is trimmed by the same outline prism. A sheet joined is sewn in.
         if (body.surface && step.op === 'intersect' && groups.length > 1) throw new Error(`${body.name} is a sheet, trimmed inside one solid at a time — intersect it with each tool in a Combine of its own, or join the tools first.`)
-        if (body.surface) return { ...this.combineSheet(step, body, tools), consumed: step.op === 'join' && !step.keep ? family : [] }
+        if (body.surface) {
+          this.pick(() => ({ why: 'it combines a sheet, which SolidWorks\' Combine does not take' }))
+          return { ...this.combineSheet(step, body, tools), consumed: step.op === 'join' && !step.keep ? family : [] }
+        }
         const sheet = tools.find((t) => t.surface)
         if (sheet) throw new Error(`${sheet.name} is a sheet, and ${body.name} a solid — a solid is combined with solids. Cut a body with a sheet by Split, or close sheets into a solid by Trim; to trim the sheet by the solid, make the sheet the body.`)
         // The pieces as one tool, and the body's pieces as one body, held
@@ -2458,11 +2461,19 @@ export class Builder {
         const tool = held ?? tools[0].shape
         const others = this.bodyFamily(step).slice(1).map((id) => this.bodyBefore(step.id, id)).filter((b): b is Body => b !== undefined && !b.surface)
         // Each body and tool one piece: SolidWorks has a body for every
-        // piece, and a point names one.
-        if (others.length === 0 && family.length === toolsOf(step).length) {
+        // piece, and a point names one. Not read for a combine that keeps
+        // its tools, which the export does not write.
+        if (step.keep) this.pick(() => ({ why: 'it keeps its tools as bodies, and SolidWorks\' Combine uses them up' }))
+        else if (others.length > 0 || family.length !== toolsOf(step).length) this.pick(() => ({ why: 'a body or a tool it combines is in pieces, each a body of its own in SolidWorks' }))
+        else {
           this.pick(() => {
-            const solids = [...this.bodies.values()].filter((b) => !b.surface)
-            const alone = (b: Body) => k.pointOnBodyAlone(b.shape, solids.filter((o) => o !== b).map((o) => o.shape), PICK_CLEAR_MM)
+            // Only the bodies whose boxes come near are measured against.
+            const solids = [...this.bodies.values()].filter((b) => !b.surface).map((b) => ({ b, box: k.extent(b.shape) }))
+            const alone = (b: Body) => {
+              const own = k.extent(b.shape)
+              const near = solids.filter((o) => o.b !== b && boxesMeet(own, { min: sub(o.box.min, [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]), max: add(o.box.max, [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]) }))
+              return k.pointOnBodyAlone(b.shape, near.map((o) => o.b.shape), PICK_CLEAR_MM)
+            }
             return { body: alone(body), tools: tools.map(alone) }
           })
         }
@@ -2500,6 +2511,7 @@ export class Builder {
         // SolidWorks is told the way a draft leans by which way the volume
         // went; one with faces passed over is not drafted alike there.
         if (skipped.length === 0) this.pick(() => ({ volumeChange: k.volume(shape) - k.volume(body.shape) }))
+        else this.pick(() => ({ why: 'faces it takes were passed over in ScanRuler, leaned already with a tangent neighbour' }))
         return { shape, history: this.geometricHistory(all, shape) }
       }
       case 'moveFace': {

@@ -70,6 +70,10 @@ export interface SolidWorksInput {
    *  read from it. */
   results?: Readonly<Record<number, FeatureResult>>
   upY: boolean
+  /** Whether `results` are of the features as they stand: false where the
+   *  features changed since the last build, whose points and edges may
+   *  then lie elsewhere. Absent: they are. */
+  current?: boolean
   /** The STEP file of the bodies the macro opens where it stops, written
    *  beside it. */
   stepName: string
@@ -533,7 +537,7 @@ class Writer {
     let face: Vec3 | null = null
     let sense = 1
     const until = step.until
-    const end = until?.kind === 'face' ? this.input.results?.[f.id]?.picks?.end : undefined
+    const end = until?.kind === 'face' ? this.built(f)?.picks?.end : undefined
     if (until?.kind === 'face' && !end) refuse('the face it runs up to is not known from the last build — build again')
     const flatEnd = end?.plane && Math.abs(Math.abs(dot(normalize(end.plane.normal) ?? [0, 0, 0], n)) - 1) <= 1e-9 ? end.plane : null
     if (until?.kind === 'face' && flatEnd) {
@@ -669,7 +673,7 @@ class Writer {
    *  each the edge through its middle. */
   private round(f: Extract<Feature, { kind: 'fillet' | 'chamfer' }>, step: BuildStep | undefined): string {
     if (!step || step.kind !== f.kind) return refuse('it did not resolve')
-    const result = this.input.results?.[f.id]
+    const result = this.built(f)
     const edges = result?.edges
     if (!edges || edges.length === 0) refuse('the edges it rounds are not known from the last build — build again')
     if (result?.note) refuse(`it left edges out in ScanRuler (${result.note})`)
@@ -747,11 +751,22 @@ class Writer {
 
   // ---- features on faces and bodies, selected by where they lie ----------
 
+  /** What the last build said of a feature, where the macro selects on
+   *  the part by it: refused where the features changed since, or where
+   *  the build said why it took no points. */
+  private built(f: Feature): FeatureResult | undefined {
+    if (this.input.current === false) refuse('the features changed since the last build, so where it selects is not known — let it build, then export again')
+    const r = this.input.results?.[f.id]
+    if (r?.picks?.why) refuse(r.picks.why)
+    return r
+  }
+
   /** The points inside a feature's faces the last build found, each the
-   *  place the macro selects its face at. */
-  private facePoints(f: Feature, count: number): Vec3[] {
-    const at = this.input.results?.[f.id]?.picks?.faces
-    if (!at || at.length !== count) refuse('the faces it takes are not known from the last build — build again')
+   *  place the macro selects its face at — as many as the build found,
+   *  which a stored query may make more or fewer than were picked. */
+  private facePoints(f: Feature): Vec3[] {
+    const at = this.built(f)?.picks?.faces
+    if (!at) refuse('the faces it takes are not known from the last build — build again')
     if (at!.some((p) => p === null)) refuse('a face it takes has no point inside it to select it by')
     return at as Vec3[]
   }
@@ -762,10 +777,10 @@ class Writer {
 
   private shell(f: Extract<Feature, { kind: 'shell' }>, step: BuildStep | undefined): string {
     if (!step || step.kind !== 'shell') return refuse('it did not resolve')
-    if (step.faces.length === 0) refuse('it is closed, hollow inside, and the macro opens a shell by its faces')
-    const note = this.input.results?.[f.id]?.note
+    const note = this.built(f)?.note
     if (note) refuse(`it was made its own way in ScanRuler (${note})`)
-    const at = this.facePoints(f, step.faces.length)
+    const at = step.faces.length === 0 ? [] : this.facePoints(f)
+    if (at.length === 0) refuse('it is closed, hollow inside, and the macro opens a shell by its faces')
     this.step(f.name, [
       'EndSketch',
       'Set q0 = Part.FeatureByPositionReverse(0)',
@@ -786,12 +801,10 @@ class Writer {
    *  way, and the other where the volume went the way ScanRuler's did not. */
   private draft(f: Extract<Feature, { kind: 'draft' }>, step: BuildStep | undefined): string {
     if (!step || step.kind !== 'draft') return refuse('it did not resolve')
-    const picks = this.input.results?.[f.id]?.picks
-    const count = step.faces.length + (step.groups ?? []).reduce((n, g) => n + g.faces.length, 0)
+    const picks = this.built(f)?.picks
     if (!picks?.neutral || !picks.angles || picks.volumeChange === undefined) refuse('its faces and neutral plane are not known from the last build — build again')
-    const faces = this.input.results?.[f.id]?.picks?.faces
-    if (!faces || faces.length > count || faces.length !== picks!.angles!.length) refuse('the faces it takes are not known from the last build — build again')
-    if (faces!.some((p) => p === null)) refuse('a face it takes has no point inside it to select it by')
+    const faces = this.facePoints(f)
+    if (faces.length === 0 || faces.length !== picks!.angles!.length) refuse('the faces it takes are not known from the last build — build again')
     const plane = this.plane({ origin: picks!.neutral!.origin, normal: picks!.neutral!.normal }, f.name)
     // Faces by the angle they lean at, the sign apart: SolidWorks takes a
     // positive angle, the side it leans to told by FlipDir.
@@ -804,39 +817,43 @@ class Writer {
     })
     if ([...groups.values()].some((g) => !(g.deg > 1e-9))) refuse('it leans a face by no angle')
     const made = [...groups.values()].map((_, i) => `dr${f.id}_${i}`)
-    const once = (): string[] =>
+    // The first try may lean the faces into each other, and SolidWorks
+    // make nothing: then the other way is tried as well.
+    const once = (need: boolean): string[] =>
       [...groups.values()].flatMap((g, i) => [
         'Part.ClearSelection2 True',
         `Need ${this.selectPlane(plane, false, 1)}, "the neutral plane was not selected"`,
         ...this.selectFaces(g.at, 2, true),
         `Set ${made[i]} = Part.FeatureManager.InsertMultiFaceDraft(${rad(g.deg)}, ${g.neg ? 'Not flip' : 'flip'}, False, 1, False, False)`,
         "' Angle, FlipDir, EdgeDraft, PropType 1 = along tangent faces, as the kernel leans them; IsStepDraft, IsBodyDraft; the neutral plane mark 1, the faces mark 2",
-        `Need Not ${made[i]} Is Nothing, "SolidWorks did not make it"`,
+        ...(need ? [`Need Not ${made[i]} Is Nothing, "SolidWorks did not make it"`] : []),
       ])
     const want = picks!.volumeChange!
+    // A change too small to tell the way by is not checked by it.
+    const checked = Math.abs(want) > 1e-3
+    const ok = `dk${f.id}`
     const lines = [
       'EndSketch',
       `Dim ${made.join(' As Object, ')} As Object`,
+      `Dim ${ok} As Boolean`,
       'd1 = VolumeOf(Part)',
-      // A first guess, which the volume then checks.
+      // A first guess, which the result then checks.
       'flip = False',
-      ...once(),
+      ...once(false),
+      `${ok} = ${made.map((d) => `Not ${d} Is Nothing`).join(' And ')}`,
+      ...(checked ? [`If ${ok} Then ${ok} = (VolumeOf(Part) - d1) * 1000000000 * ${lit(want)} >= 0`] : []),
+      `If Not ${ok} Then`,
+      '    Part.ClearSelection2 True',
+      ...made.map((d) => `    If Not ${d} Is Nothing Then ${d}.Select2 True, 0`),
+      '    If Part.SelectionManager.GetSelectedObjectCount2(-1) > 0 Then Part.EditDelete',
+      '    flip = Not flip',
+      ...once(true).map((l) => `    ${l}`),
+      'End If',
     ]
-    // A change too small to tell the way by is left as it came.
-    if (Math.abs(want) > 1e-3) {
-      lines.push(
-        'v = (VolumeOf(Part) - d1) * 1000000000',
-        `If v * ${lit(want)} < 0 Then`,
-        ...made.map((d, i) => `    Need ${d}.Select2(${i > 0 ? 'True' : 'False'}, 0), "a draft made the wrong way was not selected"`),
-        '    Part.EditDelete',
-        '    flip = Not flip',
-        ...once().map((l) => `    ${l}`),
-        'End If',
-      )
-    }
     lines.push(...made.map((d, i) => `NameAs ${d}, ${this.name(made.length === 1 ? f.name : `${f.name} ${i + 1}`)}`), `Set feat = ${made[made.length - 1]}`)
     this.step(f.name, lines)
-    return made.length === 1 ? 'a draft' : `${made.length} drafts, one for each angle`
+    const as = made.length === 1 ? 'a draft' : `${made.length} drafts, one for each angle`
+    return checked ? as : `${as}, its way not checked by the volume, which hardly changed`
   }
 
   /** A combine: its body and its tools found by a point on each that lies
@@ -844,7 +861,7 @@ class Writer {
   private combine(f: Extract<Feature, { kind: 'boolean' }>, step: BuildStep | undefined): string {
     if (!step || step.kind !== 'boolean') return refuse('it did not resolve')
     if (step.keep) refuse('it keeps its tools as bodies, and SolidWorks\' Combine uses them up')
-    const picks = this.input.results?.[f.id]?.picks
+    const picks = this.built(f)?.picks
     const tools = toolsOf(step)
     if (!picks || picks.body === undefined || !picks.tools || picks.tools.length !== tools.length) refuse('a body or a tool is in pieces, or not known from the last build — build again')
     if (picks!.body === null || picks!.tools!.some((p) => p === null)) refuse('a body it combines has no point that lies on it alone to select it by')

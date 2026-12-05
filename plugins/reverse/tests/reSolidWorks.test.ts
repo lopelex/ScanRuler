@@ -381,9 +381,38 @@ describe('features on faces and bodies, selected where the build found them', ()
     expect(st).toContain('StdPlane(1).Select2(False, 1)')
     expect(st).toContain('Need SelFace(0, 0.0025, -0.005, True, 2)')
     expect(st.split('InsertMultiFaceDraft(').length - 1).toBe(4)
-    expect(st).toContain('If v * -12.5 < 0 Then')
+    // Made the other way where SolidWorks made nothing, or the volume
+    // went the way ScanRuler's did not.
+    expect(st).toContain('dk3 = Not dr3_0 Is Nothing And Not dr3_1 Is Nothing')
+    expect(st).toContain('If dk3 Then dk3 = (VolumeOf(Part) - d1) * 1000000000 * -12.5 >= 0')
+    expect(st).toContain('If Not dr3_0 Is Nothing Then dr3_0.Select2 True, 0')
     expect(st).toContain('Part.EditDelete')
     expect(st).toContain('flip = Not flip')
+    expect(st.split('Need Not dr3_0 Is Nothing').length - 1).toBe(1)
+    // A draft that hardly changes the volume says its way is not checked.
+    const flat = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), draft], true, { results: ok(3, { ...picks, volumeChange: 0 }) })
+    expect(flat.translated.at(-1)!.as).toMatch(/not checked/)
+    expect(stepOf(flat.macro, 'Draft 3')).not.toContain('VolumeOf(Part) - d1')
+  })
+
+  it('takes as many faces as the build found, whatever was picked', () => {
+    const s = block()
+    // A stored query found two faces where one was picked.
+    const shell: Feature = { id: 3, kind: 'shell', name: 'Shell 3', body: 2, faces: [face([5, 5, 5], [0, 0, 1])], thickness: 1, visible: true }
+    const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), shell], true, { results: ok(3, { faces: [[5, 5, 5], [5, 5, 0]] }) })
+    expect(t.fallbackAt).toBeNull()
+    expect(stepOf(t.macro, 'Shell 3').split('SelFace(').length - 1).toBe(2)
+  })
+
+  it('says why the build took no points, and refuses points of features changed since', () => {
+    const s = block()
+    const shell: Feature = { id: 3, kind: 'shell', name: 'Shell 3', body: 2, faces: [face([5, 5, 5], [0, 0, 1])], thickness: 1, visible: true }
+    const features = [s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), shell]
+    const why = translate(features, true, { results: ok(3, { why: 'it combines a sheet' }) })
+    expect(why.untranslated[0].why).toBe('it combines a sheet')
+    const stale = translate(features, true, { results: ok(3, { faces: [[5, 5, 5]] }), current: false })
+    expect(stale.fallbackAt).toBe('Shell 3')
+    expect(stale.untranslated[0].why).toMatch(/changed since the last build/)
   })
 
   it('combines bodies found by a point on each', () => {

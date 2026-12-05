@@ -149,6 +149,9 @@ export interface FeaturePicks {
   /** The change in the body's volume the feature made, mm³: what tells
    *  which way a draft leaned in SolidWorks. */
   volumeChange?: number
+  /** Why the points were not taken, where building again would not
+   *  change it: the export says so rather than "build again". */
+  why?: string
 }
 
 /** An edge in a few numbers, for a result to list. */

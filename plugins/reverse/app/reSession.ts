@@ -800,6 +800,9 @@ export function createReverseSession({
       ctx: resolveContext(),
       regionsOf,
       results: re.results,
+      // Faces, bodies and edges are selected where the last build found
+      // them: only that build's points, for the features as they stand.
+      current: buildState() === 'built',
       upY,
       stepName: names.step,
       volume: solids.length > 0 ? solids.reduce((sum, b) => sum + b.volume, 0) : null,
