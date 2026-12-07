@@ -3647,6 +3647,20 @@ export class Builder {
           if (result?.status === 'ok') result.picks = this.stepPicks
         }
         if (reuse) this.timed(keys[i], ms)
+      } else {
+        // A step taken over did what it did there, but the volume of every
+        // solid after it is the part's as it stands now: a body elsewhere,
+        // changed or left out since, is not in the one it was read with.
+        let at = into.results.length - 1
+        while (at >= 0 && into.results[at].id !== steps[i].id) at--
+        const r = at >= 0 ? into.results[at] : undefined
+        if (r?.status === 'ok' && r.picks?.volume !== undefined) {
+          try {
+            into.results[at] = { ...r, picks: { ...r.picks, volume: this.solidVolume() } }
+          } catch (e) {
+            if (isTrap(e)) throw e
+          }
+        }
       }
       into.reads.push(read)
       into.states.push(this.snapshot(into.results))

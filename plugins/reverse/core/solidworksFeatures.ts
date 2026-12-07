@@ -497,6 +497,8 @@ class Writer {
       case 'network':
       case 'surface':
         return this.standIn(f)
+      case 'sheet':
+        return this.sheet(f, step)
       case 'fillet':
         return this.round(f, step)
       case 'chamfer':
@@ -1112,6 +1114,39 @@ class Writer {
     return 'a cut through all from the plane'
   }
 
+  /** A sheet: SolidWorks' extruded surface of the sketch as it was drawn,
+   *  open pieces and all, blind one way or both from the sketch plane. */
+  private sheet(f: Extract<Feature, { kind: 'sheet' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'sheet') return refuse('it did not resolve')
+    const d = this.sketches.get(f.sketchId)
+    if (!d) refuse('its sketch was not drawn in SolidWorks')
+    const lo = zeroed(Math.min(step.from, step.to))
+    const hi = zeroed(Math.max(step.from, step.to))
+    if (!(hi - lo > 1e-9)) refuse('it has no height')
+    if (lo > 0 || hi < 0) refuse('it starts off its sketch plane')
+    d!.used = true
+    const nn = this.dir(normalize(step.dir) ?? [0, 0, 1])
+    const lines = ['EndSketch', 'Set q0 = Part.FeatureByPositionReverse(0)', 'Part.ClearSelection2 True', `Need SelSketch(${d!.feature}), "the sketch was not selected"`]
+    // Sd, Dir, StartCond (0 = swStartSketchPlane), OffsetVal, T1, T2, D1,
+    // D2, then no draft, offset, cap, face deleted or knit.
+    const call = (sd: boolean, dirExpr: string, d1: string, d2: string) =>
+      `Part.FeatureManager.FeatureExtruRefSurface3 ${sd ? 'True' : 'False'}, ${dirExpr}, 0, 0, 0, 0, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, False, False, False, False`
+    let as: string
+    if (lo === 0 || hi === 0) {
+      const way = lo >= 0 ? 1 : -1
+      lines.push(`flip = SkDir(${d!.xf}, ${nn}) * ${way} < 0`, call(true, 'flip', m(hi - lo), '0'), "' 0 = swEndCondBlind")
+      as = 'an extruded surface, blind'
+    } else {
+      // Both ways: direction 1 is the sketch's own normal, which may face
+      // either way of ScanRuler's.
+      lines.push(`If SkDir(${d!.xf}, ${nn}) > 0 Then`, `    d1 = ${m(hi)}: d2 = ${m(-lo)}`, 'Else', `    d1 = ${m(-lo)}: d2 = ${m(hi)}`, 'End If', call(false, 'False', 'd1', 'd2'), "' 0, 0 = swEndCondBlind both ways")
+      as = 'an extruded surface, both ways'
+    }
+    lines.push('Set feat = Part.FeatureByPositionReverse(0)', 'Need feat.Name <> q0.Name, "SolidWorks did not make it"', `NameAs feat, ${this.name(f.name)}`)
+    this.step(f.name, lines)
+    return as
+  }
+
   /** A freeform surface SolidWorks has no feature for — a patch network,
    *  a surface fitted to the scan — comes over as the body it is: written to
    *  a STEP file of its own and inserted as a surface where it stands, so
@@ -1230,7 +1265,6 @@ const WHY_NOT: Partial<Record<Feature['kind'], string>> = {
   import: 'an imported STEP body comes over with the bodies',
   moveBody: 'a moved body is not written yet',
   extract: 'a body taken from a measured element is not written yet',
-  sheet: 'a sheet is not written yet',
   thicken: 'a thickened sheet is not written yet',
   offsetBody: 'an offset body is not written yet',
 }

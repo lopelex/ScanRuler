@@ -45,7 +45,10 @@ saves carry the same number as `appVersion`. How a release is cut is in
   fitted to the scan, now comes over as a surface of its own: it is written
   to a STEP file beside the macro and inserted where it stands in the tree,
   so the features after it are still built, as long as nothing after it
-  works on that surface.
+  works on that surface. A sheet is now written as SolidWorks' extruded
+  surface of its sketch, one way or both from the sketch plane. The volume
+  the development log compares after a feature taken over from an earlier
+  build is now the part's as it stands, not as it stood in that build.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

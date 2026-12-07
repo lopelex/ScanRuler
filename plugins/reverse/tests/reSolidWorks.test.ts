@@ -660,3 +660,33 @@ describe('a freeform surface', () => {
     expect(t.standIns).toEqual([])
   })
 })
+
+describe('a sheet', () => {
+  const plan = () => {
+    const rect = rectangle(1, [0, 0], [10, 10])
+    return sketch(1, 'Plan', 'z', 0, rect.entities, rect.constraints)
+  }
+  const sheet = (from: number, to: number): Feature => ({ id: 3, kind: 'sheet', name: 'Sheet 3', sketchId: 1, from, to, visible: true })
+
+  it('is an extruded surface of its sketch, both ways from the plane', () => {
+    const t = translate([plan(), sheet(-10, 4)])
+    expect(t.fallbackAt).toBeNull()
+    const st = stepOf(t.macro, 'Sheet 3')
+    expect(st).toContain('d1 = 0.004: d2 = 0.01')
+    expect(st).toContain('Part.FeatureManager.FeatureExtruRefSurface3 False, False, 0, 0, 0, 0, d1, d2,')
+    expect(t.translated.at(-1)?.as).toBe('an extruded surface, both ways')
+  })
+
+  it('goes one way blind where it starts on the plane', () => {
+    const t = translate([plan(), sheet(0, -6)])
+    const st = stepOf(t.macro, 'Sheet 3')
+    expect(st).toContain('* -1 < 0')
+    expect(st).toContain('FeatureExtruRefSurface3 True, flip, 0, 0, 0, 0, 0.006, 0,')
+  })
+
+  it('falls back where it starts off its sketch plane', () => {
+    const t = translate([plan(), sheet(2, 6)])
+    expect(t.fallbackAt).toBe('Sheet 3')
+    expect(t.untranslated[0].why).toMatch(/off its sketch plane/)
+  })
+})

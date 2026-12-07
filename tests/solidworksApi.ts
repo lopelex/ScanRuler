@@ -118,6 +118,15 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // A linear pattern of a body: the body selected with mark 1.
   InsertMoveCopyBody2: { on: 'IFeatureManager', args: 'ddddddddddbi' },
   Merge: { on: 'ISweepFeatureData', args: '' },
+  // An extruded surface, the sketch selected: Sd, Dir, StartCond, OffsetVal,
+  // T1, T2, D1, D2, Dchk1, Dchk2, Ddir1, Ddir2, Dang1, Dang2,
+  // OffsetReverse1, OffsetReverse2, TranslateSurface1, TranslateSurface2,
+  // CapEnd1, CapEnd2, DeleteOriginalFace, KnitResult.
+  FeatureExtruRefSurface3: {
+    on: 'IFeatureManager',
+    args: 'bbidiiddbbbbddbbbbbbbb',
+    values: { 4: END_CONDITIONS, 5: END_CONDITIONS },
+  },
   InsertRefPlane: {
     on: 'IFeatureManager',
     args: 'ididid',
