@@ -811,6 +811,8 @@ export function createReverseSession({
         return inFile.length > 0 ? inFile.reduce((sum, b) => sum + b.volume, 0) : null
       })(),
       title: `ScanRuler - ${stem}, the Reverse engineer feature tree`,
+      // The dev server's export logs what the macro does in SolidWorks.
+      ...(import.meta.env.DEV ? { debug: { file: `${stem}-debug.txt`, info: [`ScanRuler dev export of ${stem}, ${new Date().toISOString()}`, `upY ${upY}, bodies ${bodyIds.join(' ')}`] } } : {}),
     })
     return { name: names.zip, bytes: solidWorksZip(stem, text, translation), translation }
   }

@@ -120,7 +120,16 @@ describe('a plate with a hole', () => {
     expect(sk).toContain('DimOn(e1(1), Nothing,')
     expect(sk).toContain(', 0.04)')
     const ex = stepOf(t.macro, 'Extrude 2')
-    expect(ex).toContain('sk1.Select2(False, 0)')
+    expect(ex).toContain('SelSketch(sk1)')
+    // The bore is cut through all along ScanRuler's +Z: a cut runs against
+    // its sketch's normal in SolidWorks, so the sign is turned.
+    expect(t.macro).toMatch(/flip = SkDir\(xf\d+, 0, 1, 0\) \* -1 < 0\r\n\s*Set feat = Part\.FeatureManager\.FeatureCut4\(True, False, flip, 1,/)
+    // SolidWorks 2025's MathUtility made every point the origin: the macro
+    // works the sketch transform out itself.
+    expect(t.macro).not.toMatch(/GetMathUtility/)
+    expect(t.macro).toContain('Function XfMul(')
+    // A user's macro has no debug log in it.
+    expect(t.macro).not.toMatch(/\bDbg/)
     // The way up is ScanRuler's +Z, SolidWorks' +Y.
     expect(ex).toContain('flip = SkDir(xf1, 0, 1, 0) * 1 < 0')
     expect(ex).toMatch(/FeatureExtrusion3\(True, False, flip, 0, 0, 0\.006, 0, .*, False, True, True, 0, 0, False\)/)
@@ -130,6 +139,17 @@ describe('a plate with a hole', () => {
     expect(t.macro).toContain('Format(Abs(v - 1000) / 1000 * 100')
   })
 
+  it('logs each step, its error and the points it computes when asked to debug', () => {
+    const t = translate([plate, extrude(2, plate, { kind: 'distance', from: 0, to: 6 }, 'new', [outer.key])], true, { debug: { file: 'part-debug.txt', info: ['dev export'] } })
+    expect(t.macro).toContain('Dim dbgPath As String')
+    expect(t.macro).toContain('Dbg "dev export"')
+    expect(t.macro).toContain('Dbg "== " & "Sketch Plate"')
+    expect(t.macro).toMatch(/Dbg "   FAILED: error " & Err\.Number/)
+    expect(t.macro).toContain('Dbg "   SkPt "')
+    expect(t.macro).toContain('Sub Dbg(s As String)')
+    expect(t.macro).toContain('Function DbgArr(a As Variant) As String')
+  })
+
   it('draws the picked regions alone when SolidWorks would take others', () => {
     const disc = regions.find((r) => r.holes.length === 0)!
     const t = translate([plate, extrude(2, plate, { kind: 'distance', from: -2, to: 5 }, 'new', [disc.key])])
@@ -137,7 +157,7 @@ describe('a plate with a hole', () => {
     expect(profile).toContain('SkCircle(xf2, 0.008, 0, 0, 0.003)')
     expect(profile).not.toContain('SkLine')
     const ex = stepOf(t.macro, 'Extrude 2')
-    expect(ex).toContain('sk2.Select2(False, 0)')
+    expect(ex).toContain('SelSketch(sk2)')
     // Both ways, unequal: which is direction 1 is the sketch's to say.
     expect(ex).toContain('d1 = 0.005: d2 = 0.002')
     expect(ex).toContain('d1 = 0.002: d2 = 0.005')
@@ -192,9 +212,12 @@ describe('what cannot be translated', () => {
     expect(t.fallbackAt).toBe('Shell 3')
     expect(t.untranslated.map((r) => r.feature)).toEqual(['Shell 3', 'Extrude 4'])
     expect(t.untranslated[1].why).toMatch(/after Shell 3/)
-    const open = stepOf(t.macro, 'Open the bodies from part-bodies.step (from Shell 3 on)')
+    const open = stepOf(t.macro, 'Insert the bodies from part-bodies.step (from Shell 3 on)')
     expect(open).toContain('swApp.LoadFile4(Beside("part-bodies.step"), "r", swApp.GetImportFileData(Beside("part-bodies.step")), fbErr)')
-    expect(t.macro).toContain('VolumeOf(fb)')
+    // Into the part the features were built in, which keeps them.
+    expect(open).toContain('fbPath = Beside("part-bodies" & Format(Now, "-yyyymmdd-hhnnss") & ".SLDPRT")')
+    expect(open).toContain('Set feat = Part.InsertPart3(fbPath, 1, "")')
+    expect(open).toContain('fbVol = VolumeOf(fb)')
     expect(t.macro).not.toContain('Extrude 4')
   })
   it('leaves out a feature the build failed on, as the build did', () => {
@@ -280,7 +303,7 @@ describe('what the review found', () => {
     const s = sketch(1, 'Base', 'z', 0, rect.entities, rect.constraints)
     const bad = { regionsOf: throwsWhileWriting() }
     const finish = stepOf(translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new')], true, { volume: 1000, stepVolume: 400, ...bad }).macro, 'Finish and check the volume')
-    expect(finish).toContain('VolumeOf(fb)')
+    expect(finish).toContain('v = fbVol')
     expect(finish).toContain('in ScanRuler 400:')
     // Rebuilt whole, the part is held against every body.
     const whole = stepOf(translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new')], true, { volume: 1000, stepVolume: 400 }).macro, 'Finish and check the volume')
@@ -375,6 +398,8 @@ describe('features on faces and bodies, selected where the build found them', ()
     const draft: Feature = { id: 3, kind: 'draft', name: 'Draft 3', body: 2, neutral: { kind: 'world', axis: 'z', offset: 0 }, faces: [face([0, 5, 2.5], [-1, 0, 0]), face([10, 5, 2.5], [1, 0, 0])], angleDeg: 3, groups: [{ faces: [face([5, 0, 2.5], [0, -1, 0])], angleDeg: 5 }], visible: true }
     const picks: FeaturePicks = { faces: [[0, 5, 2.5], [10, 5, 2.5], [5, 0, 2.5]], angles: [3, 3, 5], neutral: { origin: [0, 0, 0], normal: [0, 0, 1] }, volumeChange: -12.5 }
     const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), draft], true, { results: ok(3, picks) })
+    // Its debug log, too, is a macro SolidWorks runs.
+    expect(translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), draft], true, { results: ok(3, picks), debug: { file: 'd.txt', info: [] } }).macro).toContain('DbgSel()')
     expect(t.fallbackAt).toBeNull()
     expect(t.translated.at(-1)!.as).toBe('2 drafts, one for each angle')
     const st = stepOf(t.macro, 'Draft 3')
@@ -425,10 +450,11 @@ describe('features on faces and bodies, selected where the build found them', ()
     const st = stepOf(t.macro, 'Combine 6')
     expect(st).toContain('Set cb6(0) = BodyAt(0.001, 0.005, -0.001)')
     expect(st).toContain('Set cb6(1) = BodyAt(0.01, 0.008, -0.01)')
-    expect(st).toContain('InsertCombineFeature(15902, cb6(0), cb6t)')
+    // Selected first, as SolidWorks 2025 took a cut: the body mark 1, the tools mark 2.
+    expect(st).toMatch(/Set feat = CombineSel\(15902, cb6, 1, 2\)[\s\S]*InsertCombineFeature\(15902, cb6\(0\), cb6t\)/)
     const join = translate(features.map((f) => (f.id === 6 ? { ...cut, op: 'join' as const } : f)), true, { results: ok(6, { body: [1, 1, 5], tools: [[10, 10, 8]] }) })
     expect(stepOf(join.macro, 'Combine 6')).toContain('cb6t = Array(cb6(0), cb6(1))')
-    expect(stepOf(join.macro, 'Combine 6')).toContain('InsertCombineFeature(15903, Nothing, cb6t)')
+    expect(stepOf(join.macro, 'Combine 6')).toMatch(/Set feat = CombineSel\(15903, cb6, 2, 2\)[\s\S]*InsertCombineFeature\(15903, Nothing, cb6t\)/)
     // A tool kept as a body is not what SolidWorks' Combine does.
     const kept = translate(features.map((f) => (f.id === 6 ? { ...cut, keep: true } : f)), true, { results: ok(6, { body: [1, 1, 5], tools: [[10, 10, 8]] }) })
     expect(kept.fallbackAt).toBe('Combine 6')
@@ -440,8 +466,9 @@ describe('features on faces and bodies, selected where the build found them', ()
     const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), cut])
     expect(t.fallbackAt).toBeNull()
     const st = stepOf(t.macro, 'Cut 3')
-    // Below the plane is kept: the cut goes up, SolidWorks' +Y.
-    expect(st).toMatch(/flip = SkDir\(xf\d+, 0, 1, 0\) < 0/)
+    // Below the plane is kept: the cut goes up, SolidWorks' +Y — flipped
+    // where the sketch's normal points up, as a cut runs against it.
+    expect(st).toMatch(/flip = SkDir\(xf\d+, 0, 1, 0\) > 0/)
     expect(st).toMatch(/FeatureCut4\(True, False, flip, 1, 0,/)
     expect(t.macro).toContain('SkLine(')
     expect(t.macro).toMatch(/SkLine\(xf\d+, -5, 0\.003, /)

@@ -7,6 +7,21 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Export for SolidWorks, after a first run in SolidWorks** (2026-12-07).
+  The macro from Reverse engineer drew no sketch in SolidWorks 2025: every
+  point came out at the origin, so no line was drawn and nothing built on
+  the sketches. It now works the sketch coordinates out itself. A
+  construction point no longer stops its sketch, and a feature whose sketch
+  was not built says so instead of a Basic error. Cuts (extruded, holes,
+  cuts by a plane) now run into the part rather than out of it; faces and
+  edges are found on the bodies themselves rather than along the view,
+  which had picked faces in front of the one meant; and combines select
+  their bodies as SolidWorks takes them. A test part with every feature the
+  macro writes now builds in SolidWorks 2025 whole. Where the macro falls back
+  on the STEP bodies, it now inserts them into the part after the features
+  it built, so those stay in the tree, instead of opening them as a part of
+  their own. Exported from the development server, the macro also writes a
+  log beside itself of each step and the points it computes.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

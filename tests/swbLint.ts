@@ -50,8 +50,8 @@ const KEYWORDS = new Set(
 /** What VBA itself provides: functions, objects and constants. */
 const BUILTINS = new Set(
   (
-    'abs application array atn cbool cdbl chr cint clng cos cstr cvar err exp fix format int instr isarray ' +
-    'isempty isnull isnumeric isobject join lbound lcase left len log mid msgbox replace right round sgn sin ' +
+    'abs application array atn cbool cdbl chr cint clng cos createobject cstr cvar err exp fix format int instr instrrev isarray kill ' +
+    'iif isempty isnull isnumeric isobject join lbound lcase left len log mid msgbox now replace right round sgn sin ' +
     'space split sqr str tan trim typename ubound ucase val vartype vbcrlf vblf'
   ).split(' '),
 )

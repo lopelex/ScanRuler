@@ -117,11 +117,27 @@ export class SolidWorksMacro {
   private helpers = new Map<string, string>()
   private notes: string[] = []
   private after: string[] = []
+  private debugLog: { file: string; info: string[] } | null = null
 
   constructor(private title: string) {
     this.helper('StdPlane', STD_PLANE)
     this.helper('SelectStdPlane', SELECT_STD_PLANE)
     this.helper('Rename', RENAME)
+    this.helper('Dbg', DBG)
+    this.helper('DbgArr', DBG_ARR)
+    this.helper('DbgSel', DBG_SEL)
+  }
+
+  /**
+   * Makes the macro write what it does to `file`, beside it: SolidWorks'
+   * version and language, each step's start and the error it stopped on,
+   * and what the helpers log. Off, every line that calls `Dbg` — in
+   * a step or in a helper — and every helper named Dbg… is left out, so the
+   * macro a user gets is the one without it. `info` heads the log.
+   */
+  debug(file: string, info: string[] = []): this {
+    this.debugLog = { file, info }
+    return this
   }
 
   /** Adds a step. */
@@ -171,6 +187,7 @@ export class SolidWorksMacro {
       'Dim ok As Boolean',
       'Dim built As Long',
       'Dim failed As String',
+      ...(this.debugLog ? ['Dim dbgPath As String'] : []),
       '',
       'Sub main()',
       '    Set swApp = Application.SldWorks',
@@ -188,9 +205,26 @@ export class SolidWorksMacro {
       '    built = 0',
       '    failed = ""',
     ]
+    const dbg = this.debugLog
+    const keep = (l: string) => dbg !== null || !/\bDbg/.test(l)
+    if (dbg) {
+      out.push(
+        `    dbgPath = swApp.GetCurrentMacroPathName`,
+        `    dbgPath = Left(dbgPath, InStrRev(dbgPath, "\\")) & ${str(dbg.file)}`,
+        `    On Error Resume Next`,
+        `    Kill dbgPath`,
+        `    Dbg "SolidWorks " & swApp.RevisionNumber & ", language " & swApp.GetCurrentLanguage & ", 0.5 reads as " & CStr(0.5)`,
+        `    Dbg "Part " & Part.GetTitle & ", template " & swApp.GetUserPreferenceStringValue(8)`,
+        `    Dbg "Features in the part at the start: " & Part.FeatureManager.GetFeatureCount(True)`,
+        `    On Error GoTo 0`,
+        ...dbg.info.map((l) => `    Dbg ${str(l)}`),
+      )
+    }
     this.steps.forEach((s, i) => {
       out.push('', `    ' ${s.label.replace(/[\r\n]+/g, ' ')}`, `    ok = True`, `    Set feat = Nothing`, `    On Error GoTo Fail${i}`)
-      for (const l of s.lines) out.push(`    ${l}`)
+      if (dbg) out.push(`    Dbg "== " & ${str(s.label)}`)
+      for (const l of s.lines) if (keep(l)) out.push(`    ${l}`)
+      if (dbg) out.push(`    If feat Is Nothing Then Dbg "   ok = " & ok Else Dbg "   ok = " & ok & ", made " & feat.Name`)
       out.push(
         `    On Error GoTo 0`,
         s.housekeeping
@@ -198,6 +232,7 @@ export class SolidWorksMacro {
           : `    If ok Then built = built + 1 Else failed = failed & Chr(10) & "- " & ${str(s.label)}`,
         `    GoTo Done${i}`,
         `Fail${i}:`,
+        ...(dbg ? [`    Dbg "   FAILED: error " & Err.Number & ", " & Err.Description & " (" & Err.Source & ")"`] : []),
         `    failed = failed & Chr(10) & "- " & ${str(s.label)} & " (" & Err.Description & ")"`,
         `    Resume Done${i}`,
         `Done${i}:`,
@@ -212,6 +247,7 @@ export class SolidWorksMacro {
       '',
       '    Part.ViewZoomtofit2',
       '    Part.EditRebuild3',
+      ...(dbg ? [`    Dbg "== " & built & " of ${this.stepCount} steps built"`, `    failed = failed & Chr(10) & Chr(10) & "Debug log: " & dbgPath`] : []),
       `    If failed = "" Then`,
       `        MsgBox "ScanRuler: all " & built & " steps built."`,
       '    Else',
@@ -219,12 +255,62 @@ export class SolidWorksMacro {
       '    End If',
       'End Sub',
     )
-    for (const code of this.helpers.values()) out.push('', code)
+    for (const [name, code] of this.helpers) {
+      if (!dbg && name.startsWith('Dbg')) continue
+      out.push('', code.split(/\r?\n/).filter(keep).join('\n'))
+    }
     // Helpers are written as template literals with LF inside; SolidWorks'
     // editor writes CRLF throughout, so the whole file is made one kind.
     return out.join('\n').replace(/\r?\n/g, '\r\n') + '\r\n'
   }
 }
+
+const DBG = `
+Sub Dbg(s As String)
+    ' One line appended to the debug log; nothing where it cannot be written.
+    Dim fs As Object, ts As Object
+    If dbgPath = "" Then Exit Sub
+    On Error Resume Next
+    Set fs = CreateObject("Scripting.FileSystemObject")
+    Set ts = fs.OpenTextFile(dbgPath, 8, True) ' 8 = ForAppending; True: made where missing
+    ts.WriteLine s
+    ts.Close
+End Sub`
+
+const DBG_ARR = `
+Function DbgArr(a As Variant) As String
+    ' An array as the log shows it: its type, bounds and every value.
+    Dim i As Long
+    Dim s As String
+    On Error GoTo Bad
+    If Not IsArray(a) Then
+        DbgArr = TypeName(a) & " (no array)"
+        Exit Function
+    End If
+    s = TypeName(a) & "(" & LBound(a) & " to " & UBound(a) & ")"
+    For i = LBound(a) To UBound(a)
+        s = s & " " & a(i)
+    Next i
+    DbgArr = s
+    Exit Function
+Bad:
+    DbgArr = s & " <" & Err.Description & ">"
+End Function`
+
+const DBG_SEL = `
+Function DbgSel() As String
+    ' What is selected, for the log: each object's type and mark.
+    Dim i As Long
+    Dim n As Long
+    Dim s As String
+    On Error Resume Next
+    n = Part.SelectionManager.GetSelectedObjectCount2(-1)
+    s = n & " selected:"
+    For i = 1 To n
+        s = s & " type " & Part.SelectionManager.GetSelectedObjectType3(i, -1) & " mark " & Part.SelectionManager.GetSelectedObjectMark(i) & ";"
+    Next i
+    DbgSel = s
+End Function`
 
 const STD_PLANE = `
 Function StdPlane(i As Integer) As Object
