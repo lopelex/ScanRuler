@@ -26,7 +26,12 @@ saves carry the same number as `appVersion`. How a release is cut is in
   large": each step is now a procedure of its own. A combine of a body that
   lies inside its tool, as one trimmed by a prism round it, is now written
   as a combine rather than left to the STEP bodies. The planes the macro
-  makes for its sketches are now hidden at the end, as the sketches were.
+  makes for its sketches, and SolidWorks' own, are now hidden at the end.
+  Sweeps are now written as SolidWorks sweeps, cut or added: the path,
+  from a sketch or a route of straights and bends, is drawn as a 3D sketch
+  of lines and arcs. The macro takes the sweep's kind from SolidWorks'
+  constant library, which SolidWorks gives its macros, and says so where
+  it is missing.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

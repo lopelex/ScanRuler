@@ -164,7 +164,8 @@ describe('a plate with a hole', () => {
     expect(ex).toContain('FeatureExtrusion3(False, False, False, 0, 0, d1, d2,')
     // The plate's own sketch, taken by nothing, is put out of sight.
     expect(stepOf(t.macro, 'Hide the sketches no feature took')).toContain('HideFeature sk1')
-    // A plane is hidden by BlankRefGeom: BlankSketch left them showing.
+    // Every plane hidden at the end, by BlankRefGeom: BlankSketch left them showing.
+    expect(stepOf(t.macro, 'Hide the planes')).toContain('HidePlanes')
     expect(t.macro).toContain('If f.GetTypeName2 = "RefPlane" Then Part.BlankRefGeom Else Part.BlankSketch')
   })
 
@@ -172,6 +173,69 @@ describe('a plate with a hole', () => {
     const t = translate([plate, extrude(2, plate, { kind: 'distance', from: 3, to: 8 }, 'new', [outer.key])])
     expect(stepOf(t.macro, 'Plane for Extrude 2 profile')).toContain('CreatePoint(0, 0.003, 0)')
     expect(stepOf(t.macro, 'Extrude 2')).toMatch(/FeatureExtrusion3\(True, False, flip, 0, 0, 0\.005, 0,/)
+  })
+})
+
+describe('a sweep', () => {
+  // A tube as the handle of a fridge bracket: a circle on Z = 60, swept
+  // down, across and up along a route with bends.
+  const tube = () => sketch(1, 'Tube section', 'z', 60, [{ id: 1, kind: 'circle', c: [65, -92], r: 5 }])
+  const route = { points: [[65, -92, 60], [65, -92, -1.6], [-66, -90, -1.6], [-66, -90, 61]] as [number, number, number][], bendRadius: 12 }
+
+  it('carries its profile along a 3D sketch of its route, bends as arcs', () => {
+    const sw: Feature = { id: 2, kind: 'sweep', name: 'Handle', profile: 1, route, op: 'new', visible: true }
+    const t = translate([tube(), sw])
+    expect(t.untranslated).toEqual([])
+    expect(t.translated.at(-1)).toEqual({ feature: 'Handle', kind: 'sweep', as: 'a sweep' })
+    const path = stepOf(t.macro, 'Path of Handle')
+    expect(path).toContain('Part.SketchManager.Insert3DSketch True')
+    // Three straights and two bends; the first straight from the profile,
+    // in metres with Y up (ScanRuler's Z).
+    expect(path.match(/= Sk3Line\(/g)).toHaveLength(3)
+    expect(path.match(/= Sk3Arc\(/g)).toHaveLength(2)
+    expect(path).toContain('Sk3Line(0.065, 0.06, 0.092, 0.065, ')
+    expect(path.match(/miss = miss \+ Join3\(/g)).toHaveLength(4)
+    const step = stepOf(t.macro, 'Handle')
+    // The circle is the sketch's one region: the sketch itself is the profile.
+    expect(step).toMatch(/Need (sk\d+)\.Select2\(False, 1\), "the profile was not selected"/)
+    expect(step.match(/Need (sk\d+)\.Select2\(False, 1\)/)![1]).toBe(stepOf(t.macro, 'Sketch Tube section').match(/Set (sk\d+) = Part\.FeatureByPositionReverse/)![1])
+    expect(step).toMatch(/Need sk\d+\.Select2\(True, 4\), "the path was not selected"/)
+    expect(step).toContain('CreateDefinition(SweepKind(False))')
+    expect(step).toContain('SetMerge q0, False')
+    expect(step).toContain('Set feat = Part.FeatureManager.CreateFeature(q0)')
+  })
+
+  it('cuts along a path sketch', () => {
+    const block = rectangle(10, [-50, -50], [50, 50])
+    const base = sketch(3, 'Base', 'z', 0, block.entities, block.constraints)
+    const ext = extrude(4, base, { kind: 'distance', from: 0, to: 20 }, 'new')
+    // The path on the XZ plane through the circle's middle: down from the
+    // profile, then a quarter turn.
+    const hole = sketch(5, 'Groove section', 'z', 20, [{ id: 1, kind: 'circle', c: [0, 0], r: 2 }])
+    const path = sketch(6, 'Groove path', 'y', 0, [
+      // On the XZ plane, u runs along Z and v along X.
+      { id: 1, kind: 'line', a: [20, 0], b: [10, 0] },
+      { id: 2, kind: 'arc', c: [10, 5], r: 5, start: Math.PI, sweep: Math.PI / 2 },
+    ])
+    const sw: Feature = { id: 7, kind: 'sweep', name: 'Groove', profile: 5, path: 6, op: 'cut', visible: true }
+    const t = translate([base, ext, hole, path, sw])
+    expect(t.untranslated).toEqual([])
+    const step = stepOf(t.macro, 'Groove')
+    expect(step).toContain('CreateDefinition(SweepKind(True))')
+    expect(step).not.toContain('SetMerge')
+    expect(stepOf(t.macro, 'Path of Groove').match(/= Sk3Arc\(/g)).toHaveLength(1)
+  })
+
+  it('falls back where its path does not start on the plane of its profile', () => {
+    // A path square to the profile but starting 10 above it: ScanRuler
+    // sweeps it, SolidWorks sweeps from the profile's plane.
+    const hole = sketch(5, 'Groove section', 'z', 20, [{ id: 1, kind: 'circle', c: [0, 0], r: 2 }])
+    const path = sketch(6, 'Groove path', 'y', 0, [{ id: 1, kind: 'line', a: [40, 0], b: [30, 0] }])
+    const sw: Feature = { id: 7, kind: 'sweep', name: 'Groove', profile: 5, path: 6, op: 'new', visible: true }
+    const t = translate([hole, path, sw])
+    expect(t.fallbackAt).toBe('Groove')
+    expect(t.untranslated.find((r) => r.feature === 'Groove')?.why).toContain('does not start on the plane of its profile')
+    expect(t.macro).not.toContain('CreateDefinition(')
   })
 })
 
@@ -251,9 +315,10 @@ describe('the macro file', () => {
     const helper = t.macro.slice(t.macro.indexOf('Function SkLine('), t.macro.indexOf('End Function', t.macro.indexOf('Function SkLine(')))
     for (const part of [main, helper]) expect(part.replace(/\r\n/g, '')).not.toMatch(/\n/)
     expect(stepOf(t.macro, 'Extrude 2')).toContain('FeatureExtrusion3(True, False, False, 6, 0, 0.004, 0,')
-    // The steps that make something: Prepare, Finish and Show the notes are
-    // housekeeping, run and reported on failure but not counted.
-    expect(t.macroSteps).toBe(t.macro.split('On Error GoTo Fail').length - 1 - 3)
+    // The steps that make something: Prepare, Hide the planes, Finish and
+    // Show the notes are housekeeping, run and reported on failure but not
+    // counted.
+    expect(t.macroSteps).toBe(t.macro.split('On Error GoTo Fail').length - 1 - 4)
     expect(t.macroSteps).toBe(2)
     expect(t.macro).toContain('" of 2 steps built. Not built:"')
   })

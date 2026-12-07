@@ -112,6 +112,10 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // OperationType (swBodyOperationType_e: SWBODYINTERSECT 15901, SWBODYCUT
   // 15902, SWBODYADD 15903), MainBody, ToolBodies.
   InsertCombineFeature: { on: 'IFeatureManager', args: 'ioo', values: { 0: [15901, 15902, 15903] } },
+  // A sweep: the profile selected with mark 1, the path with mark 4.
+  CreateDefinition: { on: 'IFeatureManager', args: 'i' },
+  CreateFeature: { on: 'IFeatureManager', args: 'o' },
+  Merge: { on: 'ISweepFeatureData', args: '' },
   InsertRefPlane: {
     on: 'IFeatureManager',
     args: 'ididid',

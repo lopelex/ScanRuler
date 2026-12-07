@@ -34,6 +34,7 @@ import type { Vec3 } from '../../../src/core/types'
 import { addScaled, cross, dot, normalize, sub } from '../../../src/core/vec'
 import type { BuildStep, PlaneGeometry, ResolveContext } from './buildSteps'
 import type { FeatureResult } from './buildTypes'
+import type { LoopPiece } from './kernelTypes'
 import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, type RevolveFeature, type SketchFeature, toolsOf } from './features'
 import { liftPoint } from './profiles'
 import { loopGeometry, matchRegions, mergeRegions, pointInPolygon, type ProfilePiece2, type Region, regionsByPick } from './regions'
@@ -203,6 +204,7 @@ class Writer {
     // Before the fallback: opening the STEP makes it the active document,
     // and the sketches to hide are in this part.
     this.hideLoose()
+    this.hidePlanes()
     if (fallbackAt !== null) this.fallback(fallbackAt)
     this.check(fallbackAt)
     for (const s of this.steps) this.macro.step(s.label, s.lines, s.housekeeping)
@@ -466,6 +468,8 @@ class Writer {
         return this.extrude(f, step)
       case 'revolve':
         return this.revolve(f, step)
+      case 'sweep':
+        return this.sweep(f, step)
       case 'fillet':
         return this.round(f, step)
       case 'chamfer':
@@ -682,6 +686,84 @@ class Writer {
     ])
     this.made(f.id, step.op)
     return cut ? 'a revolved cut, a full turn' : 'a revolve, a full turn'
+  }
+
+  /**
+   * A sweep: the profile sketch's largest region carried along a 3D sketch
+   * of the path's lines and arcs, drawn where the build ran them — from the
+   * end nearest the profile, whether the path is a sketch's chain or a
+   * route of straights and bends. The path has to start on the profile's
+   * plane, as SolidWorks sweeps from there.
+   */
+  private sweep(f: Extract<Feature, { kind: 'sweep' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'sweep') return refuse('it did not resolve')
+    if (step.target !== undefined && step.op !== 'new') this.oneBody()
+    const sketch = this.input.features.find((x): x is SketchFeature => x.kind === 'sketch' && x.id === f.profile)
+    if (!sketch) return refuse('its profile sketch is gone')
+    const drawn = this.sketches.get(sketch.id)
+    if (!drawn) refuse(`its profile sketch, ${sketch.name}, is not in the macro`)
+    if (step.path.length === 0) refuse('its path is empty')
+    for (const p of step.path) if (p.kind !== 'line' && p.kind !== 'arc') refuse(`its path has a ${p.kind}, which is not written yet`)
+    const start = step.path[0].kind === 'line' || step.path[0].kind === 'arc' ? step.path[0].a : null
+    if (!start || Math.abs(dot(sub(start, sketch.frame.origin), sketch.frame.normal)) > SNAP_MM) refuse('its path does not start on the plane of its profile, where SolidWorks sweeps from')
+    // The largest region, as the build takes it: the sketch itself where
+    // that is all SolidWorks would take from it, else that region alone.
+    const regions = this.input.regionsOf(sketch)
+    if (regions.length === 0) refuse('its profile has no closed region')
+    const largest = regions.reduce((a, b) => (b.area > a.area ? b : a))
+    const whole = defaultRegions(sketch.sketch, regions)
+    let d: DrawnSketch
+    if (!drawn!.used && whole && whole.size === 1 && whole.has(largest.key)) {
+      d = drawn!
+      d.used = true
+    } else {
+      d = this.profileSketch(f, sketch, [largest])
+      d.used = true
+    }
+    const path = this.pathSketch(f.name, step.path as Extract<LoopPiece, { kind: 'line' | 'arc' }>[])
+    const cut = step.op === 'cut'
+    this.step(f.name, [
+      'EndSketch',
+      'Part.ClearSelection2 True',
+      `Need Not ${d.feature} Is Nothing, "its profile sketch was not built"`,
+      `Need Not ${path} Is Nothing, "its path was not built"`,
+      // As SolidWorks' own sweep examples: the profile with mark 1, the
+      // path with mark 4, then the feature from its default definition.
+      `Need ${d.feature}.Select2(False, 1), "the profile was not selected"`,
+      `Need ${path}.Select2(True, 4), "the path was not selected"`,
+      'Dbg "   " & DbgSel()',
+      `Set q0 = Part.FeatureManager.CreateDefinition(SweepKind(${cut ? 'True' : 'False'}))`,
+      'Need Not q0 Is Nothing, "SolidWorks gave no sweep definition"',
+      ...(cut ? [] : [`SetMerge q0, ${step.op === 'join' ? 'True' : 'False'}`]),
+      'Set feat = Part.FeatureManager.CreateFeature(q0)',
+      'Need Not feat Is Nothing, "SolidWorks did not make it"',
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    this.made(f.id, step.op)
+    return cut ? 'a swept cut' : 'a sweep'
+  }
+
+  /** A sweep's path as a 3D sketch, in the part's coordinates: each line
+   *  and arc drawn, and the ends where two meet merged, so SolidWorks reads
+   *  one chain. Returns the variable the sketch feature is held in. */
+  private pathSketch(label: string, pieces: readonly Extract<LoopPiece, { kind: 'line' | 'arc' }>[]): string {
+    const k = ++this.serial
+    const v = `sk${k}`
+    const e = (i: number) => `e${k}(${i})`
+    const lines = ['EndSketch', `Dim ${v} As Object`, `Dim e${k}() As Object`, `ReDim e${k}(${pieces.length - 1})`, 'Part.ClearSelection2 True', 'Part.SketchManager.Insert3DSketch True', 'Part.SketchManager.AddToDB = True']
+    pieces.forEach((p, i) => lines.push(p.kind === 'line' ? `Set ${e(i)} = Sk3Line(${pt(p.a, this.upY)}, ${pt(p.b, this.upY)})` : `Set ${e(i)} = Sk3Arc(${pt(p.a, this.upY)}, ${pt(p.b, this.upY)}, ${pt(p.m, this.upY)})`))
+    lines.push('Part.SketchManager.AddToDB = False')
+    for (let i = 1; i < pieces.length; i++) lines.push(`miss = miss + Join3(${e(i - 1)}, ${e(i)}, ${pt(pieces[i].a, this.upY)})`)
+    lines.push(
+      'Part.SketchManager.Insert3DSketch True',
+      `Set ${v} = Part.FeatureByPositionReverse(0)`,
+      `Need Not ${v} Is Nothing, "the path sketch was not closed"`,
+      `Dbg "   path sketch " & ${v}.GetTypeName2`,
+      `NameAs ${v}, ${this.name(`Path of ${label}`)}`,
+      `Set feat = ${v}`,
+    )
+    this.step(`Path of ${label}`, lines)
+    return v
   }
 
   /** A fillet or a chamfer: its edges selected where the build found them,
@@ -1000,6 +1082,13 @@ class Writer {
     this.step('Hide the sketches no feature took', ['EndSketch', ...loose.map((d) => `If Not ${d.feature} Is Nothing Then HideFeature ${d.feature}`)], true)
   }
 
+  /** Every plane in the part hidden at the end: the sketches on them are
+   *  built, and the planes stood in the view. The plane's step hid only its
+   *  three points. */
+  private hidePlanes(): void {
+    this.step('Hide the planes', ['EndSketch', 'HidePlanes'], true)
+  }
+
   private check(fallbackAt: string | null): void {
     // The part rebuilt is every body; the file opened on a fallback holds
     // only the bodies exported, so each is held against its own figure.
@@ -1037,7 +1126,6 @@ const WHY_NOT: Partial<Record<Feature['kind'], string>> = {
   trim: 'a trim by a fitted surface has no SolidWorks feature',
   split: 'a split by the scan has no SolidWorks feature',
   loft: 'a loft over fitted profiles is not written yet',
-  sweep: 'a sweep is not written yet',
   moveFace: 'a moved face is not written yet',
   deleteFace: 'a deleted face is not written yet',
   pattern: 'a pattern needs its bodies and axis picked on the part, which the macro does not do yet',
@@ -1385,6 +1473,99 @@ Sub HideFeature(f As Object)
         If f.GetTypeName2 = "RefPlane" Then Part.BlankRefGeom Else Part.BlankSketch
     End If
     Part.ClearSelection2 True
+End Sub`,
+  ],
+  [
+    'Sk3Line',
+    `
+Function Sk3Line(ByVal x1 As Double, ByVal y1 As Double, ByVal z1 As Double, ByVal x2 As Double, ByVal y2 As Double, ByVal z2 As Double) As Object
+    ' In a 3D sketch, in the part's own coordinates.
+    Set Sk3Line = Part.SketchManager.CreateLine(x1, y1, z1, x2, y2, z2)
+    If Sk3Line Is Nothing Then Dbg "   3D CreateLine refused " & x1 & " " & y1 & " " & z1 & " -> " & x2 & " " & y2 & " " & z2
+    If Sk3Line Is Nothing Then Err.Raise 1003, , "a line of the path was not drawn"
+End Function`,
+  ],
+  [
+    'Sk3Arc',
+    `
+Function Sk3Arc(ByVal x1 As Double, ByVal y1 As Double, ByVal z1 As Double, ByVal x2 As Double, ByVal y2 As Double, ByVal z2 As Double, ByVal x3 As Double, ByVal y3 As Double, ByVal z3 As Double) As Object
+    ' Start, end, and a point on the arc between, in a 3D sketch.
+    Set Sk3Arc = Part.SketchManager.Create3PointArc(x1, y1, z1, x2, y2, z2, x3, y3, z3)
+    If Sk3Arc Is Nothing Then Dbg "   3D Create3PointArc refused " & x1 & " " & y1 & " " & z1 & " -> " & x2 & " " & y2 & " " & z2 & " via " & x3 & " " & y3 & " " & z3
+    If Sk3Arc Is Nothing Then Err.Raise 1003, , "an arc of the path was not drawn"
+End Function`,
+  ],
+  [
+    'End3Of',
+    `
+Function End3Of(seg As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Object
+    ' The end of a 3D sketch's line or arc nearest a point of the part.
+    Dim s As Object, e As Object
+    On Error GoTo None
+    Set End3Of = Nothing
+    Set s = seg.GetStartPoint2
+    Set e = seg.GetEndPoint2
+    If (s.X - x) ^ 2 + (s.Y - y) ^ 2 + (s.Z - z) ^ 2 <= (e.X - x) ^ 2 + (e.Y - y) ^ 2 + (e.Z - z) ^ 2 Then Set End3Of = s Else Set End3Of = e
+    Exit Function
+None:
+    Set End3Of = Nothing
+End Function`,
+  ],
+  [
+    'Join3',
+    `
+Function Join3(a As Object, b As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Long
+    ' Two pieces of a path where they meet, merged into one point, or held
+    ' coincident where SolidWorks does not merge them: 0 when joined.
+    Join3 = RelOn("sgMERGEPOINTS", End3Of(a, x, y, z), End3Of(b, x, y, z), Nothing)
+    If Join3 <> 0 Then Join3 = RelOn("sgCOINCIDENT", End3Of(a, x, y, z), End3Of(b, x, y, z), Nothing)
+    Dbg "   path joined at " & x & " " & y & " " & z & ": " & (Join3 = 0)
+End Function`,
+  ],
+  [
+    'SweepKind',
+    `
+Function SweepKind(cut As Boolean) As Long
+    ' swFmSweep and swFmSweepCut, by name from SolidWorks' constant type
+    ' library, which SolidWorks gives a macro it runs: their numbers are
+    ' not written anywhere this macro could be checked against. Without
+    ' the library the names are empty, and the step says so.
+    If cut Then
+        If VarType(swFmSweepCut) = 0 Then Err.Raise 1005, , "the SOLIDWORKS Constant type library is not referenced (Tools > References)"
+        SweepKind = swFmSweepCut
+    Else
+        If VarType(swFmSweep) = 0 Then Err.Raise 1005, , "the SOLIDWORKS Constant type library is not referenced (Tools > References)"
+        SweepKind = swFmSweep
+    End If
+    Dbg "   sweep definition " & SweepKind
+End Function`,
+  ],
+  [
+    'SetMerge',
+    `
+Sub SetMerge(sd As Object, ByVal merge As Boolean)
+    ' Whether the sweep joins the body there is or stands as one of its
+    ' own; the definition's default is left where SolidWorks takes none.
+    On Error Resume Next
+    sd.Merge = merge
+    Dbg "   sweep merge " & merge & ", error " & Err.Number
+End Sub`,
+  ],
+  [
+    'HidePlanes',
+    `
+Sub HidePlanes()
+    Dim f As Object
+    Dim n As Long
+    Set f = Part.FirstFeature
+    Do While Not f Is Nothing
+        If f.GetTypeName2 = "RefPlane" Then
+            HideFeature f
+            n = n + 1
+        End If
+        Set f = f.GetNextFeature
+    Loop
+    Dbg "   planes hidden: " & n
 End Sub`,
   ],
   [

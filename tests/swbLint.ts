@@ -56,6 +56,11 @@ const BUILTINS = new Set(
   ).split(' '),
 )
 
+/** SolidWorks' own constants, by name, from its constant type library —
+ *  which SolidWorks references for a macro it runs. Only those whose
+ *  numbers are not known here; every other is written as its number. */
+const SW_CONSTANTS = new Set(['swfmsweep', 'swfmsweepcut'])
+
 /** The Windows-1252 characters above Latin-1's that the code page has. */
 const CP1252_EXTRA = new Set('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ')
 
@@ -311,7 +316,7 @@ export function lintSwb(text: string): SwbIssue[] {
       } else if (lookup(name) !== undefined) {
         // A variable, or an array element.
       } else if (procs.has(lower)) procCall(procs.get(lower)!, args ?? [], no)
-      else if (!BUILTINS.has(lower)) report(no, `${name} is neither declared nor defined`)
+      else if (!BUILTINS.has(lower) && !SW_CONSTANTS.has(lower)) report(no, `${name} is neither declared nor defined`)
       i = j
     }
   }
