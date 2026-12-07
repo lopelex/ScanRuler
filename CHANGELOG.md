@@ -21,7 +21,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
   on the STEP bodies, it now inserts them into the part after the features
   it built, so those stay in the tree, instead of opening them as a part of
   their own. Exported from the development server, the macro also writes a
-  log beside itself of each step and the points it computes.
+  log beside itself of each step and the points it computes. A part of
+  thirty-odd steps no longer stops the Basic editor with "procedure too
+  large": each step is now a procedure of its own. A combine of a body that
+  lies inside its tool, as one trimmed by a prism round it, is now written
+  as a combine rather than left to the STEP bodies.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

@@ -99,9 +99,12 @@ export interface MacroStep {
 }
 
 /**
- * Builds a .swb macro. Steps run in order inside one `Sub main`, each under
- * its own error trap; the report at the end names what was built and what
- * was not. Helper functions (`helper`) are written once each, after main.
+ * Builds a .swb macro. Steps run in order, each a Sub of its own under its
+ * own error trap, called one after the other from `Sub main`; the report at
+ * the end names what was built and what was not. Helper functions
+ * (`helper`) are written once each, after the steps. A step's `Dim` lines
+ * are declared once for the whole module, so what one step makes a later
+ * one can use.
  *
  * Inside a step these are in scope: `swApp`, `Part` (the active part
  * document), `ok` (Boolean, set False to fail the step), `feat` (Object, the
@@ -112,6 +115,9 @@ export interface MacroStep {
  * - `SelectStdPlane(i, append)` — selects it; True when it was found.
  * - `Rename(feat, name)` — names a feature, where it exists.
  */
+/** A step's declaration, moved to the top of the module. */
+const DIM = /^\s*Dim\s/
+
 export class SolidWorksMacro {
   private steps: MacroStep[] = []
   private helpers = new Map<string, string>()
@@ -188,6 +194,7 @@ export class SolidWorksMacro {
       'Dim built As Long',
       'Dim failed As String',
       ...(this.debugLog ? ['Dim dbgPath As String'] : []),
+      ...this.steps.flatMap((s) => s.lines.filter((l) => DIM.test(l)).map((l) => l.trim())),
       '',
       'Sub main()',
       '    Set swApp = Application.SldWorks',
@@ -220,12 +227,16 @@ export class SolidWorksMacro {
         ...dbg.info.map((l) => `    Dbg ${str(l)}`),
       )
     }
+    // One Sub per step: VBA compiles a procedure to at most 64 KB, which a
+    // part of thirty-odd steps in one main ran past ("Prozedur zu groß").
+    out.push('', ...this.steps.map((_, i) => `    Step${i}`))
+    const tail: string[] = []
     this.steps.forEach((s, i) => {
-      out.push('', `    ' ${s.label.replace(/[\r\n]+/g, ' ')}`, `    ok = True`, `    Set feat = Nothing`, `    On Error GoTo Fail${i}`)
-      if (dbg) out.push(`    Dbg "== " & ${str(s.label)}`)
-      for (const l of s.lines) if (keep(l)) out.push(`    ${l}`)
-      if (dbg) out.push(`    If feat Is Nothing Then Dbg "   ok = " & ok Else Dbg "   ok = " & ok & ", made " & feat.Name`)
-      out.push(
+      const body: string[] = ['', `Sub Step${i}()`, `    ' ${s.label.replace(/[\r\n]+/g, ' ')}`, `    ok = True`, `    Set feat = Nothing`, `    On Error GoTo Fail${i}`]
+      if (dbg) body.push(`    Dbg "== " & ${str(s.label)}`)
+      for (const l of s.lines) if (keep(l) && !DIM.test(l)) body.push(`    ${l}`)
+      if (dbg) body.push(`    If feat Is Nothing Then Dbg "   ok = " & ok Else Dbg "   ok = " & ok & ", made " & feat.Name`)
+      body.push(
         `    On Error GoTo 0`,
         s.housekeeping
           ? `    If Not ok Then failed = failed & Chr(10) & "- " & ${str(s.label)}`
@@ -241,7 +252,9 @@ export class SolidWorksMacro {
         `    On Error GoTo 0`,
         `    Part.ClearSelection2 True`,
         ...this.after.map((l) => `    ${l}`),
+        'End Sub',
       )
+      tail.push(...body)
     })
     out.push(
       '',
@@ -254,6 +267,7 @@ export class SolidWorksMacro {
       `        MsgBox "ScanRuler: " & built & " of ${this.stepCount} steps built. Not built:" & failed`,
       '    End If',
       'End Sub',
+      ...tail,
     )
     for (const [name, code] of this.helpers) {
       if (!dbg && name.startsWith('Dbg')) continue
