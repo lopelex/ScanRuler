@@ -7,6 +7,54 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Export for SolidWorks, after a first run in SolidWorks** (2026-12-07).
+  The macro from Reverse engineer drew no sketch in SolidWorks 2025: every
+  point came out at the origin, so no line was drawn and nothing built on
+  the sketches. It now works the sketch coordinates out itself. A
+  construction point no longer stops its sketch, and a feature whose sketch
+  was not built says so instead of a Basic error. Cuts (extruded, holes,
+  cuts by a plane) now run into the part rather than out of it; faces and
+  edges are found on the bodies themselves rather than along the view,
+  which had picked faces in front of the one meant; and combines select
+  their bodies as SolidWorks takes them. A test part with every feature the
+  macro writes now builds in SolidWorks 2025 whole. Where the macro falls back
+  on the STEP bodies, it now inserts them into the part after the features
+  it built, so those stay in the tree, instead of opening them as a part of
+  their own. Exported from the development server, the macro also writes a
+  log beside itself of each step and the points it computes. A part of
+  thirty-odd steps no longer stops the Basic editor with "procedure too
+  large": each step is now a procedure of its own. A combine of a body that
+  lies inside its tool, as one trimmed by a prism round it, is now written
+  as a combine rather than left to the STEP bodies. The planes the macro
+  makes for its sketches, and SolidWorks' own, are now hidden at the end.
+  Sweeps are now written as SolidWorks sweeps, cut or added: the path,
+  from a sketch or a route of straights and bends, is drawn as a 3D sketch
+  of lines and arcs. The macro takes the sweep's kind from SolidWorks'
+  constant library, which SolidWorks gives its macros, and says so where
+  it is missing.
+  A draft whose faces run on tangent into others, such as a wall into the
+  rounds at its corners, now leans those in SolidWorks too, as it does in
+  ScanRuler: SolidWorks leaned the face picked alone. Exported from the
+  development server, the macro's log now gives the part's volume beside
+  ScanRuler's after each feature, and marks where they differ.
+  A pattern of a body is now written as SolidWorks' Move/Copy Body, the
+  copies a step apart along a line, or a pitch apart about an axis along
+  X, Y or Z; a pattern in two directions or about a slanted axis still
+  falls back on the STEP bodies.
+  A freeform surface, a patch network or a surface
+  fitted to the scan, now comes over as a surface of its own: it is written
+  to a STEP file beside the macro and inserted where it stands in the tree,
+  so the features after it are still built, as long as nothing after it
+  works on that surface. A sheet is now written as SolidWorks' extruded
+  surface of its sketch, one way or both from the sketch plane. The volume
+  the development log compares after a feature taken over from an earlier
+  build is now the part's as it stands, not as it stood in that build.
+  A tapered extrude or cut is now written with SolidWorks' draft on each
+  direction it runs, inward where ScanRuler's taper narrows the profile
+  and outward where it widens it, instead of falling back on the STEP
+  bodies there. A fillet SolidWorks refuses is tried again keeping the
+  edges, then the surfaces, then without keeping the features it cuts
+  through, before the step is given up.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

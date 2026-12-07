@@ -1472,20 +1472,27 @@ export class ReKernel {
     )
   }
 
-  /** A point on a solid's skin that lies on none of `others` — farther
-   *  than `clear` from each — so that it names this body alone where they
-   *  touch: tried on the largest faces first. Null where every face tried
-   *  touches another body. */
+  /** A point on a solid's skin that lies on the skin of none of `others`
+   *  — farther than `clear` from each — so that it names this body alone
+   *  where they touch: tried on the largest faces first. Measured to the
+   *  others' shells, not their solids: a body that lies inside another, as
+   *  one trimmed by a prism round it does, is still told apart by a ray to
+   *  its own face. Null where every face tried touches another body. */
   pointOnBodyAlone(shape: Shape, others: readonly Shape[], clear: number): Vec3 | null {
     const faces = this.faces(shape)
       .slice()
       .sort((a, b) => b.area - a.area)
-      .slice(0, 6)
-    for (const f of faces) {
-      const [p] = this.pointsInFaces(shape, [f.hash])
-      if (p && others.every((o) => this.distanceToPoint(o, p) > clear)) return p
+      .slice(0, 12)
+    const skins = others.map((o) => this.occt.getSubShapes(o, 'shell') as Shape[])
+    try {
+      for (const f of faces) {
+        const [p] = this.pointsInFaces(shape, [f.hash])
+        if (p && skins.every((shells) => shells.every((s) => this.distanceToPoint(s, p) > clear))) return p
+      }
+      return null
+    } finally {
+      for (const shells of skins) for (const s of shells) this.occt.release(s)
     }
-    return null
   }
 
   // ---- reading the topology --------------------------------------------------------

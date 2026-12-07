@@ -132,7 +132,21 @@ describe('the datums macro', () => {
   it('a macro that asks for no clean-up is written as before', () => {
     const t = new SolidWorksMacro('Test').step('First', ['x = 1']).text()
     expect(t).not.toContain('CloseSketch')
-    expect(t).toMatch(/^Done0:\r\n {4}On Error GoTo 0\r\n {4}Part\.ClearSelection2 True\r\n\r\n {4}Part\.ViewZoomtofit2\r$/m)
+    expect(t).toMatch(/^Done0:\r\n {4}On Error GoTo 0\r\n {4}Part\.ClearSelection2 True\r\nEnd Sub\r$/m)
+  })
+
+  it('writes each step as a Sub of its own, its declarations at the top', () => {
+    // VBA compiles a procedure to at most 64 KB: a part of thirty-odd steps
+    // in one main stopped with "Prozedur zu groß".
+    const t = new SolidWorksMacro('Test')
+      .step('First', ['Dim a As Object', 'Set a = Nothing'])
+      .step('Second', ['If a Is Nothing Then ok = False'])
+      .text()
+    expect(t).toMatch(/^Dim a As Object\r$/m)
+    expect(t).not.toMatch(/^ +Dim a As Object/m)
+    expect(t).toMatch(/^Sub main\(\)[\s\S]*^ {4}Step0\r\n {4}Step1\r$[\s\S]*^End Sub\r\n\r\nSub Step0\(\)\r$/m)
+    expect(t).toMatch(/^Sub Step1\(\)\r\n {4}' Second\r$/m)
+    expect(t.indexOf('Sub Step1()')).toBeLessThan(t.indexOf('Function StdPlane('))
   })
 
   it('goes to file in Windows-1252, as the Basic editor reads it', () => {

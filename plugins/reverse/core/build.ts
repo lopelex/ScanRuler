@@ -225,6 +225,10 @@ export class Builder {
   /** Where the export for SolidWorks selects what the step playing worked
    *  on — see FeaturePicks; put on its result (playFrom). */
   private stepPicks: FeaturePicks | null = null
+  /** Measured volumes by body, for solidVolume: a body is never changed in
+   *  place, a step that changes one puts a new one in, so an entry holds
+   *  for as long as its body stands. */
+  private readonly volumes = new WeakMap<Body, number>()
   /** The step the kernel trapped on, by its id — the build stops there and
    *  the kernel is not asked anything more (reService.ts). */
   trappedOn: number | null = null
@@ -2264,6 +2268,36 @@ export class Builder {
     return `${tried}; ${bodies.length === 2 ? 'both bodies check' : 'every body checks'} valid alone, so the trouble is where they meet — faces flush on one another or touching along a line: make them overlap, or move one a hair`
   }
 
+  /** A point on a solid's skin on no other body's, that SolidWorks
+   *  selects it by — measured only against the bodies whose boxes come
+   *  near. */
+  private pointAlone(b: Body): Vec3 | null {
+    const k = this.kernel
+    const pad: Vec3 = [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]
+    const own = k.extent(b.shape)
+    const near = [...this.bodies.values()].filter((o) => o !== b && !o.surface).filter((o) => {
+      const box = k.extent(o.shape)
+      return boxesMeet(own, { min: sub(box.min, pad), max: add(box.max, pad) })
+    })
+    return k.pointOnBodyAlone(b.shape, near.map((o) => o.shape), PICK_CLEAR_MM)
+  }
+
+  /** Every solid body's volume together, mm³, each body measured once:
+   *  most steps change one body of a few. */
+  private solidVolume(): number {
+    let total = 0
+    for (const b of this.bodies.values()) {
+      if (b.surface) continue
+      let v = this.volumes.get(b)
+      if (v === undefined) {
+        v = this.kernel.volume(b.shape)
+        this.volumes.set(b, v)
+      }
+      total += v
+    }
+    return total
+  }
+
   /** Points the export for SolidWorks selects the step's faces and bodies
    *  by, merged into the step's picks. Only read, never needed by the
    *  build: what the kernel cannot say leaves the pick out, and the export
@@ -2466,16 +2500,7 @@ export class Builder {
         if (step.keep) this.pick(() => ({ why: 'it keeps its tools as bodies, and SolidWorks\' Combine uses them up' }))
         else if (others.length > 0 || family.length !== toolsOf(step).length) this.pick(() => ({ why: 'a body or a tool it combines is in pieces, each a body of its own in SolidWorks' }))
         else {
-          this.pick(() => {
-            // Only the bodies whose boxes come near are measured against.
-            const solids = [...this.bodies.values()].filter((b) => !b.surface).map((b) => ({ b, box: k.extent(b.shape) }))
-            const alone = (b: Body) => {
-              const own = k.extent(b.shape)
-              const near = solids.filter((o) => o.b !== b && boxesMeet(own, { min: sub(o.box.min, [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]), max: add(o.box.max, [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]) }))
-              return k.pointOnBodyAlone(b.shape, near.map((o) => o.b.shape), PICK_CLEAR_MM)
-            }
-            return { body: alone(body), tools: tools.map(alone) }
-          })
+          this.pick(() => ({ body: this.pointAlone(body), tools: tools.map((t) => this.pointAlone(t)) }))
         }
         const heldBody = others.length > 0 ? k.fuseAll([body.shape, ...others.map((b) => b.shape)]) : null
         const into: Body = heldBody ? { ...body, shape: heldBody } : body
@@ -2508,6 +2533,22 @@ export class Builder {
           const named = skipped.map((i) => describeFace(picks.refs[i]))
           this.stepWarnings.push(`${skipped.length === 1 ? 'A face' : `${skipped.length} faces`} picked already leaned by ${skipped.length === 1 ? 'its' : 'their'} angle — drafted along with a tangent neighbour before ${skipped.length === 1 ? 'it' : 'them'} — and ${skipped.length === 1 ? 'was' : 'were'} passed over: ${named.join('; ')}.`)
         }
+        // The kernel leans a face's tangent neighbours with it; SolidWorks
+        // 2025, asked to, leaned the one face alone (a back face and the
+        // rounds and sides it runs into: 177 taken off of 624). The faces
+        // leaned besides those picked — no face after it on their surface
+        // — go to the export too, each selected there in its own right.
+        if (skipped.length === 0)
+          this.pick(() => {
+            const after = k.faces(shape)
+            const picked = new Set(picks.hashes)
+            const along = all.filter((f) => !picked.has(f.hash) && !sameSurface(f, after)).map((f) => f.hash)
+            if (along.length === 0) return {}
+            const angles = new Set(picks.angles)
+            if (angles.size > 1) return { why: 'tangent faces lean along with faces picked at different angles, and which angle each takes is not told' }
+            const deg = (picks.angles[0] * 180) / Math.PI
+            return { faces: [...k.pointsInFaces(body.shape, picks.hashes), ...k.pointsInFaces(body.shape, along)], angles: [...picks.hashes, ...along].map(() => deg) }
+          })
         // SolidWorks is told the way a draft leans by which way the volume
         // went; one with faces passed over is not drafted alike there.
         if (skipped.length === 0) this.pick(() => ({ volumeChange: k.volume(shape) - k.volume(body.shape) }))
@@ -2545,6 +2586,8 @@ export class Builder {
         // Every face of an offset is new, and the offset's own.
         return { shape: k.offsetSolid(body.shape, step.distance), history: new Map() }
       case 'pattern': {
+        // The body the export selects for SolidWorks' Move/Copy Body.
+        this.pick(() => ({ body: this.pointAlone(body) }))
         const row = k.pattern(body.shape, step.mode, step.origin, step.dir, step.count, step.step)
         let shape = row
         // A grid: the row, repeated along the second direction.
@@ -3598,11 +3641,26 @@ export class Builder {
           const result = [...into.results].reverse().find((r) => r.id === steps[i].id)
           if (result?.status === 'ok') result.warning = [...new Set(this.stepWarnings)].join(' ')
         }
+        if ([...into.results].reverse().find((r) => r.id === steps[i].id)?.status === 'ok') this.pick(() => ({ volume: this.solidVolume() }))
         if (this.stepPicks) {
           const result = [...into.results].reverse().find((r) => r.id === steps[i].id)
           if (result?.status === 'ok') result.picks = this.stepPicks
         }
         if (reuse) this.timed(keys[i], ms)
+      } else {
+        // A step taken over did what it did there, but the volume of every
+        // solid after it is the part's as it stands now: a body elsewhere,
+        // changed or left out since, is not in the one it was read with.
+        let at = into.results.length - 1
+        while (at >= 0 && into.results[at].id !== steps[i].id) at--
+        const r = at >= 0 ? into.results[at] : undefined
+        if (r?.status === 'ok' && r.picks?.volume !== undefined) {
+          try {
+            into.results[at] = { ...r, picks: { ...r.picks, volume: this.solidVolume() } }
+          } catch (e) {
+            if (isTrap(e)) throw e
+          }
+        }
       }
       into.reads.push(read)
       into.states.push(this.snapshot(into.results))

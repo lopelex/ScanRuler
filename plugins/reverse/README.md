@@ -593,13 +593,14 @@ the Move or takes it out.
    click on its row and coloured from the swatches its dot opens.
    **Export for SolidWorks** writes a ZIP of the bodies' STEP and a
    SolidWorks macro (`.swb`) that rebuilds the feature list there with its
-   tree: the sketches with their relations and dimensions, extrudes, cuts,
-   revolves, fillets, chamfers, holes, a mirror, shells, drafts, combines and
+   tree: the sketches with their relations and dimensions, extrudes and cuts
+   (a taper as SolidWorks' draft on them), revolves, fillets, chamfers, holes, a mirror, shells, drafts, combines and
    cuts by a plane — faces and bodies selected at points the last build found
    on them. Run it in SolidWorks with
    Tools > Macro > Run in an empty part, the STEP beside it; from the first
-   feature it cannot translate on (a taper, a part turn, a closed shell, a pattern,
-   a fitted surface…) it opens the STEP bodies instead, and it ends by
+   feature it cannot translate on (a part turn, a closed shell, a pattern,
+   a fitted surface…) it inserts the STEP bodies into the part after the
+   features it built, and it ends by
    setting the part's volume against the bodies'. **Y up**, on by default,
    stands the part as SolidWorks has it. The status line and a text file in
    the ZIP say which features came over.

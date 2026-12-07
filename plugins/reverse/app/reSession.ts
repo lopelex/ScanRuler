@@ -805,14 +805,24 @@ export function createReverseSession({
       current: buildState() === 'built',
       upY,
       stepName: names.step,
+      bodies: re.bodies.map((b) => b.id),
       volume: solids.length > 0 ? solids.reduce((sum, b) => sum + b.volume, 0) : null,
       stepVolume: (() => {
         const inFile = solids.filter((b) => bodyIds.includes(b.id))
         return inFile.length > 0 ? inFile.reduce((sum, b) => sum + b.volume, 0) : null
       })(),
       title: `ScanRuler - ${stem}, the Reverse engineer feature tree`,
+      // The dev server's export logs what the macro does in SolidWorks.
+      ...(import.meta.env.DEV ? { debug: { file: `${stem}-debug.txt`, info: [`ScanRuler dev export of ${stem}, ${new Date().toISOString()}`, `upY ${upY}, bodies ${bodyIds.join(' ')}`] } } : {}),
     })
-    return { name: names.zip, bytes: solidWorksZip(stem, text, translation), translation }
+    // Each freeform surface the macro inserts where it stands, in a file of
+    // its own, turned as the bodies are.
+    const standIns: Record<string, string> = {}
+    for (const s of translation.standIns) {
+      const label = re.bodies.find((b) => b.id === s.body)
+      standIns[s.file] = (await requireClient().exportStepChecked([s.body], [{ name: label?.name ?? s.feature, color: label?.color ?? bodyColor(s.body) }], false, solidWorksMatrix(upY))).text
+    }
+    return { name: names.zip, bytes: solidWorksZip(stem, text, translation, standIns), translation }
   }
 
   /** How two bodies stand to each other — the gap between them, or the

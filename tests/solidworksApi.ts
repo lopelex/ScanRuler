@@ -34,9 +34,13 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   ActiveDoc: { on: 'ISldWorks', args: '' },
   NewDocument: { on: 'ISldWorks', args: 'sidd' },
   LoadFile4: { on: 'ISldWorks', args: 'ssoi' },
+  CloseDoc: { on: 'ISldWorks', args: 's' },
+  ActivateDoc3: { on: 'ISldWorks', args: 'sbii' },
   GetImportFileData: { on: 'ISldWorks', args: 's' },
   GetMathUtility: { on: 'ISldWorks', args: '' },
   GetCurrentMacroPathName: { on: 'ISldWorks', args: '' },
+  RevisionNumber: { on: 'ISldWorks', args: '' },
+  GetCurrentLanguage: { on: 'ISldWorks', args: '' },
   // The help gives these preferences no numbers; 8 is swDefaultTemplatePart
   // and 10 swInputDimValOnCreate in the swconst type library.
   GetUserPreferenceStringValue: { on: 'ISldWorks', args: 'i', values: { 0: [8] } },
@@ -45,6 +49,8 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
 
   // IModelDoc2 and IPartDoc
   GetType: { on: 'IModelDoc2', args: '' },
+  SaveAs3: { on: 'IModelDocExtension', args: 'siiooii' },
+  InsertPart3: { on: 'IPartDoc', args: 'sis' },
   SketchManager: { on: 'IModelDoc2', args: '' },
   FeatureManager: { on: 'IModelDoc2', args: '' },
   Extension: { on: 'IModelDoc2', args: '' },
@@ -52,6 +58,7 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   ClearSelection2: { on: 'IModelDoc2', args: 'b' },
   AddDimension2: { on: 'IModelDoc2', args: 'ddd' },
   BlankSketch: { on: 'IModelDoc2', args: '' },
+  BlankRefGeom: { on: 'IModelDoc2', args: '' },
   EditRebuild3: { on: 'IModelDoc2', args: '' },
   EditDelete: { on: 'IModelDoc2', args: '' },
   FeatureByPositionReverse: { on: 'IModelDoc2', args: 'i' },
@@ -65,6 +72,7 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
 
   // IModelDocExtension
   SelectByID2: { on: 'IModelDocExtension', args: 'ssdddbioi' },
+  SelectByRay: { on: 'IModelDocExtension', args: 'dddddddibii' },
   CreateMassProperty: { on: 'IModelDocExtension', args: '' },
 
   // IFeatureManager
@@ -104,6 +112,21 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // OperationType (swBodyOperationType_e: SWBODYINTERSECT 15901, SWBODYCUT
   // 15902, SWBODYADD 15903), MainBody, ToolBodies.
   InsertCombineFeature: { on: 'IFeatureManager', args: 'ioo', values: { 0: [15901, 15902, 15903] } },
+  // A sweep: the profile selected with mark 1, the path with mark 4.
+  CreateDefinition: { on: 'IFeatureManager', args: 'i' },
+  CreateFeature: { on: 'IFeatureManager', args: 'o' },
+  // A linear pattern of a body: the body selected with mark 1.
+  InsertMoveCopyBody2: { on: 'IFeatureManager', args: 'ddddddddddbi' },
+  Merge: { on: 'ISweepFeatureData', args: '' },
+  // An extruded surface, the sketch selected: Sd, Dir, StartCond, OffsetVal,
+  // T1, T2, D1, D2, Dchk1, Dchk2, Ddir1, Ddir2, Dang1, Dang2,
+  // OffsetReverse1, OffsetReverse2, TranslateSurface1, TranslateSurface2,
+  // CapEnd1, CapEnd2, DeleteOriginalFace, KnitResult.
+  FeatureExtruRefSurface3: {
+    on: 'IFeatureManager',
+    args: 'bbidiiddbbbbddbbbbbbbb',
+    values: { 4: END_CONDITIONS, 5: END_CONDITIONS },
+  },
   InsertRefPlane: {
     on: 'IFeatureManager',
     args: 'ididid',
@@ -139,6 +162,8 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // IFeature
   Name: { on: 'IFeature', args: '' },
   GetTypeName2: { on: 'IFeature', args: '' },
+  GetTitle: { on: 'IModelDoc2', args: '' },
+  GetFeatureCount: { on: 'IFeatureManager', args: 'b' },
   GetSpecificFeature2: { on: 'IFeature', args: '' },
   GetNextFeature: { on: 'IFeature', args: '' },
   Select2: { on: 'IFeature', args: 'bi' },
@@ -147,6 +172,9 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   CreateSelectData: { on: 'ISelectionMgr', args: '' },
   GetSelectedObjectCount2: { on: 'ISelectionMgr', args: 'i' },
   GetSelectedObject6: { on: 'ISelectionMgr', args: 'ii' },
+  GetSelectedObjectType3: { on: 'ISelectionMgr', args: 'ii' },
+  GetSelectedObjectMark: { on: 'ISelectionMgr', args: 'i' },
+  GetPathName: { on: 'IModelDoc2', args: '' },
   Mark: { on: 'ISelectData', args: '' },
 
   // Dimensions
@@ -158,6 +186,12 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // Geometry and maths
   GetClosestPointOn: { on: 'IEdge, IFace2', args: 'ddd' },
   GetBody: { on: 'IFace2', args: '' },
+  GetFaces: { on: 'IBody2', args: '' },
+  GetEdges: { on: 'IBody2', args: '' },
+  GetTwoAdjacentFaces2: { on: 'IEdge', args: '' },
+  GetSurface: { on: 'IFace2', args: '' },
+  Normal: { on: 'IFace2', args: '' },
+  EvaluateAtPoint: { on: 'ISurface', args: 'ddd' },
   CreateVector: { on: 'IMathUtility', args: 'o' },
   MultiplyTransform: { on: 'IMathPoint', args: 'o' },
   ArrayData: { on: 'IMathPoint', args: '' },
@@ -166,6 +200,13 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // VBA's own error object
   Description: { on: 'Err', args: '' },
   Raise: { on: 'Err', args: 'isooo', min: 1 },
+  Number: { on: 'Err', args: '' },
+  Source: { on: 'Err', args: '' },
+
+  // Windows' Scripting runtime, for the debug log a development export writes
+  OpenTextFile: { on: 'Scripting.FileSystemObject', args: 'sib', min: 1 },
+  WriteLine: { on: 'Scripting.TextStream', args: 's', min: 0 },
+  Close: { on: 'Scripting.TextStream', args: '' },
 }
 
 /** The relations SketchAddConstraints takes, as the help lists them. */

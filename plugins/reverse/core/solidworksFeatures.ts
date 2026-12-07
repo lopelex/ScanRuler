@@ -34,7 +34,8 @@ import type { Vec3 } from '../../../src/core/types'
 import { addScaled, cross, dot, normalize, sub } from '../../../src/core/vec'
 import type { BuildStep, PlaneGeometry, ResolveContext } from './buildSteps'
 import type { FeatureResult } from './buildTypes'
-import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, type RevolveFeature, type SketchFeature, toolsOf } from './features'
+import type { LoopPiece } from './kernelTypes'
+import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, patternPitch, referencesOf, type RevolveFeature, type SketchFeature, toolsOf } from './features'
 import { liftPoint } from './profiles'
 import { loopGeometry, matchRegions, mergeRegions, pointInPolygon, type ProfilePiece2, type Region, regionsByPick } from './regions'
 import { resolveFeatures } from './resolve'
@@ -77,6 +78,9 @@ export interface SolidWorksInput {
   /** The STEP file of the bodies the macro opens where it stops, written
    *  beside it. */
   stepName: string
+  /** The bodies the last build made, by id: a freeform surface comes over
+   *  as its own body only where it is among them. Absent: none does. */
+  bodies?: readonly number[]
   /** The bodies' volume, mm³ — what the macro holds the part against. */
   volume: number | null
   /** The volume of the solid bodies written to the STEP file, mm³, where
@@ -84,6 +88,10 @@ export interface SolidWorksInput {
    *  macro opens on a fallback are held against. Absent: `volume`. */
   stepVolume?: number | null
   title?: string
+  /** A log the macro writes beside itself as it runs — each step, its
+   *  error, the points it computes and selects at — headed by `info`.
+   *  For development: the macro a user gets has none. */
+  debug?: { file: string; info: string[] }
 }
 
 export interface SolidWorksTranslation {
@@ -94,6 +102,15 @@ export interface SolidWorksTranslation {
    *  bodies in its place; null when every feature came over. */
   fallbackAt: string | null
   macroSteps: number
+  /** The freeform surfaces the macro inserts where they stand in the tree,
+   *  each from a STEP file of its own written beside it: the body by id. */
+  standIns: SolidWorksStandIn[]
+}
+
+export interface SolidWorksStandIn {
+  feature: string
+  body: number
+  file: string
 }
 
 /** A feature that cannot be translated, and why. */
@@ -150,6 +167,9 @@ class Writer {
   /** The features that made a solid body so far: a feature that works on
    *  one body is SolidWorks' alike only while there is one. */
   private readonly makers = new Set<number>()
+  private readonly standIns: SolidWorksStandIn[] = []
+  /** The features after the one being written, unsuppressed. */
+  private later: readonly Feature[] = []
   private serial = 0
 
   constructor(private readonly input: SolidWorksInput) {
@@ -158,6 +178,7 @@ class Writer {
     // CRLF inside each helper too, as the rest of the file.
     for (const [name, code] of HELPERS) this.macro.helper(name, code.replace(/\r?\n/g, '\r\n'))
     useSketchPointSelection(this.macro)
+    if (input.debug) this.macro.debug(input.debug.file, input.debug.info)
     this.macro.note('Every length is in metres and every angle in radians, as the SolidWorks API takes them.')
     this.macro.note(`Coordinates are ScanRuler's${this.upY ? ', turned Y up (ScanRuler Z is SolidWorks Y)' : ', not turned (ScanRuler Z is SolidWorks Z)'}.`)
   }
@@ -168,8 +189,9 @@ class Writer {
     for (const s of resolveFeatures(features, ctx, regionsOf)) steps.set(s.id, s)
     this.prepare()
     let fallbackAt: string | null = null
-    for (const f of features) {
+    for (const [i, f] of features.entries()) {
       if (f.suppressed) continue
+      this.later = features.slice(i + 1).filter((g) => !g.suppressed)
       if (fallbackAt !== null) {
         this.untranslated.push({ feature: f.name, kind: f.kind, why: `after ${fallbackAt}, which the STEP bodies stand in for` })
         continue
@@ -183,6 +205,11 @@ class Writer {
       try {
         const as = this.feature(f, step)
         this.translated.push({ feature: f.name, kind: f.kind, as })
+        // In the debug log, the part's volume beside ScanRuler's after the
+        // same feature: the first that comes out otherwise is the one to
+        // look at, though every step reported it was made.
+        const volume = results?.[f.id]?.picks?.volume
+        if (f.kind !== 'sketch' && volume !== undefined && this.steps.length > mark) this.steps[this.steps.length - 1].lines.push(`DbgVolume ${lit(volume)}`)
       } catch (e) {
         // Anything else a feature throws — a degenerate direction, a region
         // gone missing — is no reason to lose the export: the STEP bodies
@@ -198,6 +225,7 @@ class Writer {
     // Before the fallback: opening the STEP makes it the active document,
     // and the sketches to hide are in this part.
     this.hideLoose()
+    this.hidePlanes()
     if (fallbackAt !== null) this.fallback(fallbackAt)
     this.check(fallbackAt)
     for (const s of this.steps) this.macro.step(s.label, s.lines, s.housekeeping)
@@ -207,6 +235,7 @@ class Writer {
       untranslated: this.untranslated,
       fallbackAt,
       macroSteps: this.macro.stepCount,
+      standIns: this.standIns,
     }
   }
 
@@ -232,10 +261,14 @@ class Writer {
       'Dim d1 As Double, d2 As Double, v As Double',
       'Dim q0 As Object, q1 As Object, q2 As Object',
       'Dim fb As Object',
-      'Dim fbErr As Long',
+      'Dim fbErr As Long, fbWarn As Long',
+      'Dim fbVol As Double',
+      'Dim fbIn As Boolean',
+      'Dim fbPath As String',
       'Dim dimPref As Boolean',
       'notes = ""',
       'Set fb = Nothing',
+      'fbIn = False',
       // A dimension added while this is on opens SolidWorks' Modify box and
       // waits for a click; the setting is put back in Finish.
       'dimPref = swApp.GetUserPreferenceToggle(10) \' 10 = swInputDimValOnCreate',
@@ -350,6 +383,7 @@ class Writer {
       'Part.SketchManager.InsertSketch True',
       'Need Not Part.SketchManager.ActiveSketch Is Nothing, "no sketch was opened"',
       `Set ${d.xf} = Part.SketchManager.ActiveSketch.ModelToSketchTransform`,
+      `Dbg "   sketch transform " & DbgArr(${d.xf}.ArrayData)`,
       // Drawn straight into the sketch: no snapping to what is near, and no
       // relation SolidWorks would guess on its own.
       'Part.SketchManager.AddToDB = True',
@@ -370,7 +404,9 @@ class Writer {
           lines.push(`Set ${e(p.id)} = SkPoint(${d.xf}, ${this.at(frame, p.p)})`)
           break
       }
-      if (p.construction && !(p.kind === 'line' && p.centerline)) lines.push(`${e(p.id)}.ConstructionGeometry = True`)
+      // A sketch point is never part of a profile, and has no
+      // ConstructionGeometry to set: SolidWorks stops on it (error 438).
+      if (p.construction && p.kind !== 'point' && !(p.kind === 'line' && p.centerline)) lines.push(`${e(p.id)}.ConstructionGeometry = True`)
     }
     lines.push('Part.SketchManager.AddToDB = False')
     // Ends that are one point, merged: a profile closes on its ends.
@@ -454,6 +490,15 @@ class Writer {
         return this.extrude(f, step)
       case 'revolve':
         return this.revolve(f, step)
+      case 'sweep':
+        return this.sweep(f, step)
+      case 'pattern':
+        return this.pattern(f, step)
+      case 'network':
+      case 'surface':
+        return this.standIn(f)
+      case 'sheet':
+        return this.sheet(f, step)
       case 'fillet':
         return this.round(f, step)
       case 'chamfer':
@@ -518,7 +563,14 @@ class Writer {
     if (!step || step.kind !== 'extrude') return refuse('it did not resolve')
     if (step.faceProfile) refuse('it pulls a face of a body, not a sketch')
     if (step.along) refuse('it is swept askew of its sketch plane')
-    if (Math.abs(step.draftDeg) > 1e-9) refuse('it has a taper')
+    // A taper is SolidWorks' draft on each direction the extrusion runs.
+    // Both lean the sides from the profile — ScanRuler's at the sketch
+    // plane, or at the end of the extent nearest it, which is where the
+    // profile is moved to below — and both narrow the profile, a boss's or
+    // a cut's, as it goes: ScanRuler's positive taper is SolidWorks'
+    // inward draft, its negative one an outward draft.
+    const tapered = Math.abs(step.draftDeg) > 1e-9
+    if (tapered && Math.abs(step.draftDeg) >= 89) refuse('its taper is too steep for a draft')
     const sketch = this.input.features.find((x): x is SketchFeature => x.kind === 'sketch' && x.id === f.sketchId)
     if (!sketch) refuse('its sketch is gone')
     const n = normalize(step.dir)!
@@ -579,23 +631,34 @@ class Writer {
     const shift = through ? lo : lo > 0 ? lo : hi < 0 ? hi : 0
     const d = this.profile(f, sketch!, shift)
     const nn = this.dir(n)
+    // SolidWorks runs a cut's first direction against the sketch's normal,
+    // into the part, and an extrude's along it.
+    const out = cut ? -1 : 1
     const merge = step.op === 'join' ? 'True' : 'False'
-    const lines = ['EndSketch', 'Part.ClearSelection2 True', `Need ${d.feature}.Select2(False, 0), "the sketch was not selected"`]
+    const lines = ['EndSketch', 'Part.ClearSelection2 True', `Need SelSketch(${d.feature}), "the sketch was not selected"`]
+    // Dchk1, Dchk2, Ddir1, Ddir2 (True = outward), Dang1, Dang2: the draft
+    // on the directions that run, none on a second one that does not.
+    const draftArgs = (sd: boolean): string => {
+      if (!tapered) return 'False, False, False, False, 0, 0'
+      const out = step.draftDeg < 0 ? 'True' : 'False'
+      const a = rad(Math.abs(step.draftDeg))
+      return sd ? `True, False, ${out}, False, ${a}, 0` : `True, True, ${out}, ${out}, ${a}, ${a}`
+    }
     const call = (sd: boolean, dirExpr: string, t1: number, t2: number, d1: string, d2: string) =>
       cut
-        ? `Set feat = Part.FeatureManager.FeatureCut4(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)`
-        : `Set feat = Part.FeatureManager.FeatureExtrusion3(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, ${merge}, True, True, 0, 0, False)`
+        ? `Set feat = Part.FeatureManager.FeatureCut4(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, ${draftArgs(sd)}, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)`
+        : `Set feat = Part.FeatureManager.FeatureExtrusion3(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, ${draftArgs(sd)}, False, False, False, False, ${merge}, True, True, 0, 0, False)`
     let as: string
     if (through === 'all') {
-      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense} < 0`, call(true, 'flip', 1, 0, '0', '0'), "' 1 = swEndCondThroughAll")
+      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense * out} < 0`, call(true, 'flip', 1, 0, '0', '0'), "' 1 = swEndCondThroughAll")
       as = 'a cut through all'
     } else if (through === 'next') {
-      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense} < 0`, call(true, 'flip', 2, 0, '0', '0'), "' 2 = swEndCondUpToNext")
+      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense * out} < 0`, call(true, 'flip', 2, 0, '0', '0'), "' 2 = swEndCondUpToNext")
       as = `${cut ? 'a cut' : 'an extrude'} up to the next face`
     } else if (through === 'face') {
       lines.push(
         `Need SelFace(${pt(face!, this.upY)}, True, 1), "the face it runs up to was not found where ScanRuler had it"`,
-        `flip = SkDir(${d.xf}, ${nn}) * ${sense} < 0`,
+        `flip = SkDir(${d.xf}, ${nn}) * ${sense * out} < 0`,
         call(true, 'flip', 4, 0, '0', '0'),
         "' 4 = swEndCondUpToSurface, the face selected with mark 1",
       )
@@ -604,17 +667,21 @@ class Writer {
       // One way from the plane: along the normal from lo, against it to hi.
       const length = hi - lo
       const way = lo >= 0 ? 1 : -1
-      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${way} < 0`, call(true, 'flip', 0, 0, m(length), '0'), "' 0 = swEndCondBlind")
+      lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${way * out} < 0`, call(true, 'flip', 0, 0, m(length), '0'), "' 0 = swEndCondBlind")
       as = `${cut ? 'a cut' : 'an extrude'}, blind`
-    } else if (Math.abs(hi + lo) < 1e-9) {
+    } else if (Math.abs(hi + lo) < 1e-9 && !tapered) {
       lines.push(call(true, 'False', 6, 0, m(hi - lo), '0'), "' 6 = swEndCondMidPlane")
       as = `${cut ? 'a cut' : 'an extrude'}, mid plane`
     } else {
-      // Both ways, unequal: direction 1 is the sketch's own normal, which
-      // may face either way of ScanRuler's.
-      lines.push(`If SkDir(${d.xf}, ${nn}) > 0 Then`, `    d1 = ${m(hi)}: d2 = ${m(-lo)}`, 'Else', `    d1 = ${m(-lo)}: d2 = ${m(hi)}`, 'End If', call(false, 'False', 0, 0, 'd1', 'd2'), "' 0, 0 = swEndCondBlind both ways")
+      // Both ways, unequal: direction 1 is the sketch's own normal (a
+      // cut's, against it), which may face either way of ScanRuler's.
+      // Equal halves come here too when tapered: each direction's draft
+      // leans from the sketch plane, as ScanRuler's taper does, where a
+      // mid plane's one draft is not said to.
+      lines.push(`If SkDir(${d.xf}, ${nn}) * ${out} > 0 Then`, `    d1 = ${m(hi)}: d2 = ${m(-lo)}`, 'Else', `    d1 = ${m(-lo)}: d2 = ${m(hi)}`, 'End If', call(false, 'False', 0, 0, 'd1', 'd2'), "' 0, 0 = swEndCondBlind both ways")
       as = `${cut ? 'a cut' : 'an extrude'}, both ways`
     }
+    if (tapered) as += `, drafted ${Math.abs(step.draftDeg).toFixed(2)}° ${step.draftDeg > 0 ? 'in' : 'out'}`
     lines.push(`Need Not feat Is Nothing, "SolidWorks did not make it"`, `NameAs feat, ${this.name(f.name)}`)
     this.step(f.name, lines)
     this.made(f.id, step.op)
@@ -658,7 +725,7 @@ class Writer {
     this.step(f.name, [
       'EndSketch',
       'Part.ClearSelection2 True',
-      `Need ${d.feature}.Select2(False, 0), "the sketch was not selected"`,
+      `Need SelSketch(${d.feature}), "the sketch was not selected"`,
       // The sketch's one centre line is the axis.
       `Set feat = Part.FeatureManager.FeatureRevolve2(True, True, False, ${cut ? 'True' : 'False'}, False, False, 0, 0, ${rad(360)}, 0, False, False, 0, 0, 0, 0, 0, ${merge}, True, True)`,
       "' SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirectionUpToSameEntity, Dir1Type 0 = swEndCondBlind, Dir2Type, Dir1Angle, Dir2Angle, OffsetReverse1, OffsetReverse2, OffsetDistance1, OffsetDistance2, ThinType, ThinThickness1, ThinThickness2, Merge, UseFeatScope, UseAutoSelect",
@@ -667,6 +734,130 @@ class Writer {
     ])
     this.made(f.id, step.op)
     return cut ? 'a revolved cut, a full turn' : 'a revolve, a full turn'
+  }
+
+  /**
+   * A sweep: the profile sketch's largest region carried along a 3D sketch
+   * of the path's lines and arcs, drawn where the build ran them — from the
+   * end nearest the profile, whether the path is a sketch's chain or a
+   * route of straights and bends. The path has to start on the profile's
+   * plane, as SolidWorks sweeps from there.
+   */
+  private sweep(f: Extract<Feature, { kind: 'sweep' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'sweep') return refuse('it did not resolve')
+    if (step.target !== undefined && step.op !== 'new') this.oneBody()
+    const sketch = this.input.features.find((x): x is SketchFeature => x.kind === 'sketch' && x.id === f.profile)
+    if (!sketch) return refuse('its profile sketch is gone')
+    const drawn = this.sketches.get(sketch.id)
+    if (!drawn) refuse(`its profile sketch, ${sketch.name}, is not in the macro`)
+    if (step.path.length === 0) refuse('its path is empty')
+    for (const p of step.path) if (p.kind !== 'line' && p.kind !== 'arc') refuse(`its path has a ${p.kind}, which is not written yet`)
+    const start = step.path[0].kind === 'line' || step.path[0].kind === 'arc' ? step.path[0].a : null
+    if (!start || Math.abs(dot(sub(start, sketch.frame.origin), sketch.frame.normal)) > SNAP_MM) refuse('its path does not start on the plane of its profile, where SolidWorks sweeps from')
+    // The largest region, as the build takes it: the sketch itself where
+    // that is all SolidWorks would take from it, else that region alone.
+    const regions = this.input.regionsOf(sketch)
+    if (regions.length === 0) refuse('its profile has no closed region')
+    const largest = regions.reduce((a, b) => (b.area > a.area ? b : a))
+    const whole = defaultRegions(sketch.sketch, regions)
+    let d: DrawnSketch
+    if (!drawn!.used && whole && whole.size === 1 && whole.has(largest.key)) {
+      d = drawn!
+      d.used = true
+    } else {
+      d = this.profileSketch(f, sketch, [largest])
+      d.used = true
+    }
+    const path = this.pathSketch(f.name, step.path as Extract<LoopPiece, { kind: 'line' | 'arc' }>[])
+    const cut = step.op === 'cut'
+    this.step(f.name, [
+      'EndSketch',
+      'Part.ClearSelection2 True',
+      `Need Not ${d.feature} Is Nothing, "its profile sketch was not built"`,
+      `Need Not ${path} Is Nothing, "its path was not built"`,
+      // As SolidWorks' own sweep examples: the profile with mark 1, the
+      // path with mark 4, then the feature from its default definition.
+      `Need ${d.feature}.Select2(False, 1), "the profile was not selected"`,
+      `Need ${path}.Select2(True, 4), "the path was not selected"`,
+      'Dbg "   " & DbgSel()',
+      `Set q0 = Part.FeatureManager.CreateDefinition(SweepKind(${cut ? 'True' : 'False'}))`,
+      'Need Not q0 Is Nothing, "SolidWorks gave no sweep definition"',
+      ...(cut ? [] : [`SetMerge q0, ${step.op === 'join' ? 'True' : 'False'}`]),
+      'Set feat = Part.FeatureManager.CreateFeature(q0)',
+      'Need Not feat Is Nothing, "SolidWorks did not make it"',
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    this.made(f.id, step.op)
+    return cut ? 'a swept cut' : 'a sweep'
+  }
+
+  /**
+   * A pattern of a body as SolidWorks' Move/Copy Body, the body selected
+   * where the build found a point on it alone and copied count − 1 times,
+   * each copy a body of its own as the pattern's are in ScanRuler where
+   * they do not touch: a step apart along the direction, or a pitch apart
+   * about the axis — turned about a point by angles about SolidWorks' X, Y
+   * and Z, so an axis along one of them.
+   */
+  private pattern(f: Extract<Feature, { kind: 'pattern' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'pattern') return refuse('it did not resolve')
+    if (step.grid && step.grid.count > 1) refuse('a pattern in two directions is not written yet')
+    const at = this.built(f)?.picks?.body
+    if (!at) refuse('its body has no point that lies on it alone to select it by, or is not known from the last build — build again')
+    const d = normalize(step.dir)
+    if (!d) refuse('it has no direction')
+    let args: string
+    if (step.mode === 'linear') {
+      const move = toSolidWorks(d!.map((x) => x * step.step) as Vec3, this.upY)
+      args = `${m(move[0])}, ${m(move[1])}, ${m(move[2])}, 0, 0, 0, 0, 0, 0, 0`
+    } else {
+      const axis = toSolidWorks(d!, this.upY)
+      const k = axis.findIndex((x) => Math.abs(Math.abs(x) - 1) < 1e-9)
+      if (k < 0) refuse('its axis is not along X, Y or Z, the axes SolidWorks turns a copied body about')
+      // ScanRuler turns by the right hand about its axis, SolidWorks about
+      // its own X, Y or Z: against it where the axis points the other way.
+      const turn = [0, 0, 0]
+      turn[k] = Math.sign(axis[k]) * patternPitch(step.step, step.count)
+      args = `0, 0, 0, 0, ${pt(step.origin, this.upY)}, ${turn.map((t) => rad(t)).join(', ')}`
+    }
+    this.step(f.name, [
+      'EndSketch',
+      `Set q0 = BodyAt(${pt(at!, this.upY)})`,
+      'Need Not q0 Is Nothing, "its body was not found where ScanRuler had it"',
+      'Part.ClearSelection2 True',
+      'Set q1 = Part.SelectionManager.CreateSelectData',
+      'q1.Mark = 1',
+      'Need q0.Select2(False, q1), "its body was not selected"',
+      'Dbg "   " & DbgSel()',
+      `Set feat = Part.FeatureManager.InsertMoveCopyBody2(${args}, True, ${step.count - 1})`,
+      "' TransX, TransY, TransZ, TransDist, RotPointX, RotPointY, RotPointZ, RotAngleX, RotAngleY, RotAngleZ, BCopy, NumCopies; the body with mark 1",
+      'Need Not feat Is Nothing, "SolidWorks did not make it"',
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    return `a move/copy body, ${step.count - 1} cop${step.count - 1 === 1 ? 'y' : 'ies'}`
+  }
+
+  /** A sweep's path as a 3D sketch, in the part's coordinates: each line
+   *  and arc drawn, and the ends where two meet merged, so SolidWorks reads
+   *  one chain. Returns the variable the sketch feature is held in. */
+  private pathSketch(label: string, pieces: readonly Extract<LoopPiece, { kind: 'line' | 'arc' }>[]): string {
+    const k = ++this.serial
+    const v = `sk${k}`
+    const e = (i: number) => `e${k}(${i})`
+    const lines = ['EndSketch', `Dim ${v} As Object`, `Dim e${k}() As Object`, `ReDim e${k}(${pieces.length - 1})`, 'Part.ClearSelection2 True', 'Part.SketchManager.Insert3DSketch True', 'Part.SketchManager.AddToDB = True']
+    pieces.forEach((p, i) => lines.push(p.kind === 'line' ? `Set ${e(i)} = Sk3Line(${pt(p.a, this.upY)}, ${pt(p.b, this.upY)})` : `Set ${e(i)} = Sk3Arc(${pt(p.a, this.upY)}, ${pt(p.b, this.upY)}, ${pt(p.m, this.upY)})`))
+    lines.push('Part.SketchManager.AddToDB = False')
+    for (let i = 1; i < pieces.length; i++) lines.push(`miss = miss + Join3(${e(i - 1)}, ${e(i)}, ${pt(pieces[i].a, this.upY)})`)
+    lines.push(
+      'Part.SketchManager.Insert3DSketch True',
+      `Set ${v} = Part.FeatureByPositionReverse(0)`,
+      `Need Not ${v} Is Nothing, "the path sketch was not closed"`,
+      `Dbg "   path sketch " & ${v}.GetTypeName2`,
+      `NameAs ${v}, ${this.name(`Path of ${label}`)}`,
+      `Set feat = ${v}`,
+    )
+    this.step(`Path of ${label}`, lines)
+    return v
   }
 
   /** A fillet or a chamfer: its edges selected where the build found them,
@@ -685,11 +876,30 @@ class Writer {
     const select = edges!.map((e, i) => `Need SelEdge(${pt(e.mid, this.upY)}, ${i === 0 ? 'False' : 'True'}), "an edge was not found where ScanRuler had it"`)
     const lines = ['EndSketch', 'Part.ClearSelection2 True', ...select]
     if (step.kind === 'fillet') {
+      const call = (options: number, overflow: number) =>
+        `Set feat = Part.FeatureManager.FeatureFillet3(${options}, ${m(step.radius)}, 0, 0, 0, ${overflow}, 0, r${f.id}0, r${f.id}1, r${f.id}2, r${f.id}3, r${f.id}4, r${f.id}5, r${f.id}6)`
       lines.push(
         'Dim r' + f.id + '0 As Variant, r' + f.id + '1 As Variant, r' + f.id + '2 As Variant, r' + f.id + '3 As Variant, r' + f.id + '4 As Variant, r' + f.id + '5 As Variant, r' + f.id + '6 As Variant',
-        `Set feat = Part.FeatureManager.FeatureFillet3(195, ${m(step.radius)}, 0, 0, 0, 0, 0, r${f.id}0, r${f.id}1, r${f.id}2, r${f.id}3, r${f.id}4, r${f.id}5, r${f.id}6)`,
+        call(195, 0),
         "' Options 195 = swFeatureFilletPropagate 1 + swFeatureFilletUniformRadius 2 + swFeatureFilletAttachEdges 64 + swFeatureFilletKeepFeatures 128; R1; Rad2; Rho; Ftyp 0 = simple; OverflowType 0 = default; ConicRhoType 0; then the per-edge arrays, left empty",
       )
+      // A round the kernel made where it runs over onto the faces beside
+      // it, SolidWorks' default overflow may refuse (a drain's blend of
+      // R8.5 onto a nearly flat floor did): it is tried again keeping the
+      // edges, then the surfaces, then without keeping the features it
+      // would cut through — the same round, reached another way. The
+      // volume after it says whether what came out is ScanRuler's.
+      for (const [options, overflow, what] of [[195, 1, 'keeping the edges'], [195, 2, 'keeping the surfaces'], [3, 0, 'without keeping features']] as const) {
+        lines.push(
+          'If feat Is Nothing Then',
+          `    Dbg "   the fillet failed; again, ${what}"`,
+          '    Part.ClearSelection2 True',
+          ...select.map((l) => `    ${l}`),
+          `    ${call(options, overflow)}`,
+          'End If',
+        )
+      }
+      lines.push(`' OverflowType 1 = swFilletOverFlowType_KeepEdge, 2 = swFilletOverFlowType_KeepSurface; Options 3 = propagate + uniform radius`)
     } else {
       lines.push(
         `Set feat = Part.FeatureManager.InsertFeatureChamfer(0, 2, ${m(step.distance)}, 0, ${m(step.distance)}, 0, 0, 0)`,
@@ -710,12 +920,13 @@ class Writer {
     const frame: SectionFrame = { origin: step.origin, normal: n, basisU: u, basisV: cross(n, u) }
     const d = this.sketch(`${f.name} profile`, frame, [{ kind: 'circle', id: 1, c: [0, 0], r: step.radius }])
     const nn = this.dir(n)
-    const lines = ['EndSketch', 'Part.ClearSelection2 True', `Need ${d.feature}.Select2(False, 0), "the sketch was not selected"`]
+    const lines = ['EndSketch', 'Part.ClearSelection2 True', `Need SelSketch(${d.feature}), "the sketch was not selected"`]
     const cut = (sd: boolean, flip: string, t1: number, t2: number, d1: string) =>
       `Set feat = Part.FeatureManager.FeatureCut4(${sd ? 'True' : 'False'}, False, ${flip}, ${t1}, ${t2}, ${d1}, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)`
     let as: string
     if (step.oneWay) {
-      lines.push(`flip = SkDir(${d.xf}, ${nn}) < 0`, step.depth === null ? cut(true, 'flip', 1, 0, '0') : cut(true, 'flip', 0, 0, m(step.depth)), step.depth === null ? "' 1 = swEndCondThroughAll" : "' 0 = swEndCondBlind")
+      // A cut runs against the sketch's normal unless flipped.
+      lines.push(`flip = SkDir(${d.xf}, ${nn}) > 0`, step.depth === null ? cut(true, 'flip', 1, 0, '0') : cut(true, 'flip', 0, 0, m(step.depth)), step.depth === null ? "' 1 = swEndCondThroughAll" : "' 0 = swEndCondBlind")
       as = step.depth === null ? 'a cut through all' : 'a blind cut'
     } else if (step.depth === null) {
       lines.push(cut(false, 'False', 1, 1, '0'), "' 1, 1 = swEndCondThroughAll both ways")
@@ -778,6 +989,9 @@ class Writer {
   private shell(f: Extract<Feature, { kind: 'shell' }>, step: BuildStep | undefined): string {
     if (!step || step.kind !== 'shell') return refuse('it did not resolve')
     const note = this.built(f)?.note
+    // Not even a shell built the long way, by offset and cut: where the
+    // kernel's thick solid gave up, SolidWorks' shell gave up on it too
+    // (error 1001 in SolidWorks 2025), and the part went on without it.
     if (note) refuse(`it was made its own way in ScanRuler (${note})`)
     const at = step.faces.length === 0 ? [] : this.facePoints(f)
     if (at.length === 0) refuse('it is closed, hollow inside, and the macro opens a shell by its faces')
@@ -824,7 +1038,9 @@ class Writer {
         'Part.ClearSelection2 True',
         `Need ${this.selectPlane(plane, false, 1)}, "the neutral plane was not selected"`,
         ...this.selectFaces(g.at, 2, true),
+        `Dbg "   draft ${i + 1}, flip " & flip & ", ${g.deg.toFixed(4)} deg: " & DbgSel()`,
         `Set ${made[i]} = Part.FeatureManager.InsertMultiFaceDraft(${rad(g.deg)}, ${g.neg ? 'Not flip' : 'flip'}, False, 1, False, False)`,
+        `If ${made[i]} Is Nothing Then Dbg "   draft ${i + 1}: InsertMultiFaceDraft made nothing" Else Dbg "   draft ${i + 1}: made " & ${made[i]}.Name`,
         "' Angle, FlipDir, EdgeDraft, PropType 1 = along tangent faces, as the kernel leans them; IsStepDraft, IsBodyDraft; the neutral plane mark 1, the faces mark 2",
         ...(need ? [`Need Not ${made[i]} Is Nothing, "SolidWorks did not make it"`] : []),
       ])
@@ -842,10 +1058,12 @@ class Writer {
       ...once(false),
       `${ok} = ${made.map((d) => `Not ${d} Is Nothing`).join(' And ')}`,
       ...(checked ? [`If ${ok} Then ${ok} = (VolumeOf(Part) - d1) * 1000000000 * ${lit(want)} >= 0`] : []),
+      `Dbg "   volume before " & d1 & ", after " & VolumeOf(Part) & ", ScanRuler's change ${lit(want)}, kept " & ${ok}`,
       `If Not ${ok} Then`,
       '    Part.ClearSelection2 True',
       ...made.map((d) => `    If Not ${d} Is Nothing Then ${d}.Select2 True, 0`),
       '    If Part.SelectionManager.GetSelectedObjectCount2(-1) > 0 Then Part.EditDelete',
+      '    Dbg "   deleted, " & Part.FeatureManager.GetFeatureCount(True) & " features, volume " & VolumeOf(Part)',
       '    flip = Not flip',
       ...once(true).map((l) => `    ${l}`),
       'End If',
@@ -870,11 +1088,34 @@ class Writer {
     const lines = ['EndSketch', `Dim ${v}(${all.length - 1}) As Object`, `Dim ${v}t As Variant`]
     all.forEach((p, i) => lines.push(`Set ${v}(${i}) = BodyAt(${pt(p, this.upY)})`, `Need Not ${v}(${i}) Is Nothing, "${i === 0 ? 'the body' : 'a tool'} was not found where ScanRuler had it"`))
     const toolList = (from: number) => `Array(${all.slice(from).map((_, i) => `${v}(${i + from})`).join(', ')})`
+    lines.push(...all.map((_, i) => `Dbg "   body ${i}: " & ${v}(${i}).Name & ", " & TypeName(${v}(${i}))`), `Dbg "   solid bodies in the part: " & UBound(Part.GetBodies2(0, True)) + 1`)
+    // As SolidWorks' own example combines: the bodies selected, none handed
+    // over — a cut's body with mark 1 and its tools with mark 2, which
+    // SolidWorks 2025 took. Handed over as arrays, it combined nothing; those
+    // are tried after, and an add's or a common's other marks.
     if (step.op === 'cut') {
-      lines.push(`${v}t = ${toolList(1)}`, `Set feat = Part.FeatureManager.InsertCombineFeature(15902, ${v}(0), ${v}t)`, "' 15902 = SWBODYCUT: the body, then the tools")
+      lines.push(
+        `Dim ${v}o(${all.length - 2}) As Object`,
+        ...all.slice(1).map((_, i) => `Set ${v}o(${i}) = ${v}(${i + 1})`),
+        `Set feat = CombineSel(15902, ${v}, 1, 2)`,
+        "' 15902 = SWBODYCUT: the body (mark 1), then the tools (mark 2)",
+        `${v}t = ${toolList(1)}`,
+        `If feat Is Nothing Then Set feat = Part.FeatureManager.InsertCombineFeature(15902, ${v}(0), ${v}t)`,
+        `If feat Is Nothing Then Set feat = Part.FeatureManager.InsertCombineFeature(15902, ${v}(0), ${v}o)`,
+      )
     } else {
       const code = step.op === 'join' ? 15903 : 15901
-      lines.push(`${v}t = ${toolList(0)}`, `Set feat = Part.FeatureManager.InsertCombineFeature(${code}, Nothing, ${v}t)`, `' ${code} = ${step.op === 'join' ? 'SWBODYADD' : 'SWBODYINTERSECT'}: every body among the tools`)
+      lines.push(
+        // Add and common have no main body: every body is one to combine,
+        // the list a cut's tools go in.
+        `Set feat = CombineSel(${code}, ${v}, 2, 2)`,
+        `' ${code} = ${step.op === 'join' ? 'SWBODYADD' : 'SWBODYINTERSECT'}: every body among those combined (mark 2)`,
+        `If feat Is Nothing Then Set feat = CombineSel(${code}, ${v}, 1, 2)`,
+        `If feat Is Nothing Then Set feat = CombineSel(${code}, ${v}, 0, 0)`,
+        `${v}t = ${toolList(0)}`,
+        `If feat Is Nothing Then Set feat = Part.FeatureManager.InsertCombineFeature(${code}, Nothing, ${v}t)`,
+        `If feat Is Nothing Then Set feat = Part.FeatureManager.InsertCombineFeature(${code}, Nothing, ${v})`,
+      )
     }
     lines.push('Part.ClearSelection2 True', 'Need Not feat Is Nothing, "SolidWorks did not make it"', `NameAs feat, ${this.name(f.name)}`)
     this.step(f.name, lines)
@@ -900,8 +1141,9 @@ class Writer {
     this.step(f.name, [
       'EndSketch',
       'Part.ClearSelection2 True',
-      `Need ${d.feature}.Select2(False, 0), "the sketch was not selected"`,
-      `flip = SkDir(${d.xf}, ${away}) < 0`,
+      `Need SelSketch(${d.feature}), "the sketch was not selected"`,
+      // A cut runs against the sketch's normal unless flipped.
+      `flip = SkDir(${d.xf}, ${away}) > 0`,
       'Set feat = Part.FeatureManager.FeatureCut4(True, False, flip, 1, 0, 0, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)',
       "' 1 = swEndCondThroughAll",
       'Need Not feat Is Nothing, "SolidWorks did not make it"',
@@ -910,26 +1152,112 @@ class Writer {
     return 'a cut through all from the plane'
   }
 
+  /** A sheet: SolidWorks' extruded surface of the sketch as it was drawn,
+   *  open pieces and all, blind one way or both from the sketch plane. */
+  private sheet(f: Extract<Feature, { kind: 'sheet' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'sheet') return refuse('it did not resolve')
+    const d = this.sketches.get(f.sketchId)
+    if (!d) refuse('its sketch was not drawn in SolidWorks')
+    const lo = zeroed(Math.min(step.from, step.to))
+    const hi = zeroed(Math.max(step.from, step.to))
+    if (!(hi - lo > 1e-9)) refuse('it has no height')
+    if (lo > 0 || hi < 0) refuse('it starts off its sketch plane')
+    d!.used = true
+    const nn = this.dir(normalize(step.dir) ?? [0, 0, 1])
+    const lines = ['EndSketch', 'Set q0 = Part.FeatureByPositionReverse(0)', 'Part.ClearSelection2 True', `Need SelSketch(${d!.feature}), "the sketch was not selected"`]
+    // Sd, Dir, StartCond (0 = swStartSketchPlane), OffsetVal, T1, T2, D1,
+    // D2, then no draft, offset, cap, face deleted or knit.
+    const call = (sd: boolean, dirExpr: string, d1: string, d2: string) =>
+      `Part.FeatureManager.FeatureExtruRefSurface3 ${sd ? 'True' : 'False'}, ${dirExpr}, 0, 0, 0, 0, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, False, False, False, False`
+    let as: string
+    if (lo === 0 || hi === 0) {
+      const way = lo >= 0 ? 1 : -1
+      lines.push(`flip = SkDir(${d!.xf}, ${nn}) * ${way} < 0`, call(true, 'flip', m(hi - lo), '0'), "' 0 = swEndCondBlind")
+      as = 'an extruded surface, blind'
+    } else {
+      // Both ways: direction 1 is the sketch's own normal, which may face
+      // either way of ScanRuler's.
+      lines.push(`If SkDir(${d!.xf}, ${nn}) > 0 Then`, `    d1 = ${m(hi)}: d2 = ${m(-lo)}`, 'Else', `    d1 = ${m(-lo)}: d2 = ${m(hi)}`, 'End If', call(false, 'False', 'd1', 'd2'), "' 0, 0 = swEndCondBlind both ways")
+      as = 'an extruded surface, both ways'
+    }
+    lines.push('Set feat = Part.FeatureByPositionReverse(0)', 'Need feat.Name <> q0.Name, "SolidWorks did not make it"', `NameAs feat, ${this.name(f.name)}`)
+    this.step(f.name, lines)
+    return as
+  }
+
+  /** A freeform surface SolidWorks has no feature for — a patch network,
+   *  a surface fitted to the scan — comes over as the body it is: written to
+   *  a STEP file of its own and inserted as a surface where it stands, so
+   *  the features after it are still built. Only while nothing after it
+   *  works on it: the file holds the body as the build ends, not as the
+   *  feature left it. */
+  private standIn(f: Extract<Feature, { kind: 'network' | 'surface' }>): string {
+    const why = f.kind === 'network' ? 'a patch network has no SolidWorks feature' : (WHY_NOT.surface ?? 'it has no SolidWorks feature')
+    if (!this.input.bodies?.includes(f.id)) refuse(`${why}, and the build made no surface of it to bring over`)
+    const after = this.later.find((g) => referencesOf(g).some((id) => Math.floor(id) === f.id))
+    if (after) refuse(`${why}, and ${after.name} works on it after, so the surface as it ends would not be the one it made`)
+    const file = solidWorksStandInName(this.input.stepName, this.standIns.length + 1)
+    this.standIns.push({ feature: f.name, body: f.id, file })
+    this.step(f.name, [
+      'EndSketch',
+      `Set feat = InsertSurfaces(${str(file)})`,
+      `Need Not feat Is Nothing, "the surface from " & ${str(file)} & " was not inserted: put it beside the macro"`,
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    return `a surface inserted from ${file}`
+  }
+
   // ---- the end -------------------------------------------------------------
 
+  /** From the first feature not translated on: the finished bodies from
+   *  the STEP file, inserted into the part after the features built, so
+   *  that those stay in its tree. SolidWorks inserts a part file only: the
+   *  STEP is opened, saved as one beside it and closed. A STEP of several
+   *  parts opens as an assembly, which is left open as a document of its
+   *  own. */
   private fallback(at: string): void {
     const file = str(this.input.stepName)
-    this.macro.note(`From ${at} on, the features are not translated: the macro opens the bodies from ${this.input.stepName}, which has to lie beside it.`)
-    this.step(`Open the bodies from ${this.input.stepName} (from ${at} on)`, [
+    const stem = str(this.input.stepName.replace(/\.ste?p$/i, ''))
+    this.macro.note(`From ${at} on, the features are not translated: the macro inserts the bodies from ${this.input.stepName}, which has to lie beside it, after the features built.`)
+    this.step(`Insert the bodies from ${this.input.stepName} (from ${at} on)`, [
       'EndSketch',
       `Set fb = swApp.LoadFile4(Beside(${file}), "r", swApp.GetImportFileData(Beside(${file})), fbErr)`,
       `Need Not fb Is Nothing, "it did not open: put the STEP file beside the macro (error " & fbErr & ")"`,
-      `notes = notes & Chr(10) & "- From " & ${str(at)} & " on, the part could not be built here: the finished bodies are opened from " & ${file} & " as a part of their own."`,
+      'fbVol = VolumeOf(fb)',
+      'Dbg "   opened " & fb.GetTitle & ", type " & fb.GetType & ", volume " & fbVol',
+      'If fb.GetType = 1 Then \' 1 = swDocPART',
+      // A name of its own each run: the part the macro runs in, or one a
+      // run before left open, may be the file of the plain name, and a part
+      // inserted into itself is refused.
+      `    fbPath = Beside(${stem} & Format(Now, "-yyyymmdd-hhnnss") & ".SLDPRT")`,
+      '    Dbg "   part " & Part.GetPathName & ", saving the bodies as " & fbPath',
+      '    Need fb.Extension.SaveAs3(fbPath, 0, 1, Nothing, Nothing, fbErr, fbWarn), "the bodies were not saved as a part (error " & fbErr & ")" \' 0 = swSaveAsCurrentVersion, 1 = swSaveAsOptions_Silent',
+      '    swApp.CloseDoc fb.GetTitle',
+      '    Set fb = Nothing',
+      '    swApp.ActivateDoc3 Part.GetTitle, False, 0, fbErr \' 0 = swUserDecision',
+      '    Set feat = Part.InsertPart3(fbPath, 1, "") \' 1 = swInsertPartImportSolids',
+      '    Dbg "   active " & swApp.ActiveDoc.GetTitle & ", InsertPart3 made " & IIf(feat Is Nothing, "nothing", "a feature")',
+      '    Need Not feat Is Nothing, "the bodies were not inserted into the part"',
+      `    NameAs feat, ${this.name(`ScanRuler bodies from ${at} on`)}`,
+      '    fbIn = True',
+      `    notes = notes & Chr(10) & "- From " & ${str(at)} & " on, the part could not be built here: the finished bodies from " & ${file} & " are inserted after the features built (saved as " & fbPath & ")."`,
+      'Else',
+      `    notes = notes & Chr(10) & "- From " & ${str(at)} & " on, the part could not be built here: " & ${file} & " holds several parts and is opened as an assembly of its own."`,
+      'End If',
     ])
   }
 
-  /** The ScanRuler sketches no feature took as its profile — drawn for
-   *  their relations and dimensions — out of sight, as SolidWorks hides a
-   *  sketch a feature took. */
   private hideLoose(): void {
     const loose = [...this.sketches.values()].filter((d) => !d.used)
     if (loose.length === 0) return
     this.step('Hide the sketches no feature took', ['EndSketch', ...loose.map((d) => `If Not ${d.feature} Is Nothing Then HideFeature ${d.feature}`)], true)
+  }
+
+  /** Every plane in the part hidden at the end: the sketches on them are
+   *  built, and the planes stood in the view. The plane's step hid only its
+   *  three points. */
+  private hidePlanes(): void {
+    this.step('Hide the planes', ['EndSketch', 'HidePlanes'], true)
   }
 
   private check(fallbackAt: string | null): void {
@@ -940,11 +1268,12 @@ class Writer {
     const unit = 'cubic mm'
     const lines = ['EndSketch', 'swApp.SetUserPreferenceToggle 10, dimPref \' 10 = swInputDimValOnCreate, as it was']
     if (want !== null && want > 0) {
-      const of = fallbackAt === null ? 'Part' : 'fb'
-      const what = fallbackAt === null ? 'The part' : 'The bodies opened'
+      const what = fallbackAt === null ? 'The part' : 'The bodies from the STEP file'
       lines.push(
-        `If Not ${of} Is Nothing Then`,
-        `    v = VolumeOf(${of})`,
+        // On a fallback the part holds the features built as well as the
+        // bodies inserted: those are measured where they were opened.
+        fallbackAt === null ? 'If Not Part Is Nothing Then' : 'If fbIn Or Not fb Is Nothing Then',
+        fallbackAt === null ? '    v = VolumeOf(Part)' : '    v = fbVol',
         '    If v < 0 Then',
         `        notes = notes & Chr(10) & "- ${what}: no solid body to measure, against ${lit(Math.round(want * 1000) / 1000)} ${unit} in ScanRuler."`,
         '    Else',
@@ -968,15 +1297,12 @@ const WHY_NOT: Partial<Record<Feature['kind'], string>> = {
   trim: 'a trim by a fitted surface has no SolidWorks feature',
   split: 'a split by the scan has no SolidWorks feature',
   loft: 'a loft over fitted profiles is not written yet',
-  sweep: 'a sweep is not written yet',
   moveFace: 'a moved face is not written yet',
   deleteFace: 'a deleted face is not written yet',
-  pattern: 'a pattern needs its bodies and axis picked on the part, which the macro does not do yet',
   thread: 'a modelled thread is not written yet',
   import: 'an imported STEP body comes over with the bodies',
   moveBody: 'a moved body is not written yet',
   extract: 'a body taken from a measured element is not written yet',
-  sheet: 'a sheet is not written yet',
   thicken: 'a thickened sheet is not written yet',
   offsetBody: 'an offset body is not written yet',
 }
@@ -1243,12 +1569,19 @@ export function solidWorksNames(stem: string): { zip: string; step: string; macr
   return { zip: `${stem}-solidworks.zip`, step: `${stem}-bodies.step`, macro: `${stem}-features.swb`, report: `${stem}-solidworks.txt` }
 }
 
+/** The STEP file the `n`th freeform surface the macro inserts is written
+ *  to, beside the bodies' own. */
+export function solidWorksStandInName(stepName: string, n: number): string {
+  return `${stepName.replace(/\.ste?p$/i, '')}-surface-${n}.step`
+}
+
 /** The ZIP an export for SolidWorks is: the bodies' STEP, the macro and a
  *  short report of what came over, under one stem — the macro opens the
  *  STEP from beside itself where it stops translating. */
-export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorksTranslation, 'macro' | 'translated' | 'untranslated' | 'fallbackAt'>): Uint8Array {
+export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorksTranslation, 'macro' | 'translated' | 'untranslated' | 'fallbackAt'>, standIns: Readonly<Record<string, string>> = {}): Uint8Array {
   const n = solidWorksNames(stem)
   return zipSync({
+    ...Object.fromEntries(Object.entries(standIns).map(([file, text]) => [file, strToU8(text)])),
     [n.step]: strToU8(stepText),
     [n.macro]: macroBytes(t.macro),
     [n.report]: macroBytes(solidWorksReport(t, n.step, n.macro)),
@@ -1266,7 +1599,7 @@ export function solidWorksReport(t: Pick<SolidWorksTranslation, 'translated' | '
     ...t.translated.map((r) => `- ${r.feature} (${r.kind}): ${r.as}`),
   ]
   if (t.untranslated.length > 0) out.push('', `Not translated (${t.untranslated.length}):`, ...t.untranslated.map((r) => `- ${r.feature} (${r.kind}): ${r.why}`))
-  if (t.fallbackAt) out.push('', `From ${t.fallbackAt} on, the macro opens the finished bodies from ${stepName} as a part of their own.`)
+  if (t.fallbackAt) out.push('', `From ${t.fallbackAt} on, the macro inserts the finished bodies from ${stepName} into the part, after the features built.`)
   return out.join('\r\n') + '\r\n'
 }
 
@@ -1310,9 +1643,154 @@ End Sub`,
 Sub HideFeature(f As Object)
     On Error Resume Next
     Part.ClearSelection2 True
-    If f.Select2(False, 0) Then Part.BlankSketch
+    ' BlankSketch hides a sketch, not a plane: SolidWorks 2025 left every
+    ' plane the macro made showing.
+    If f.Select2(False, 0) Then
+        If f.GetTypeName2 = "RefPlane" Then Part.BlankRefGeom Else Part.BlankSketch
+    End If
     Part.ClearSelection2 True
 End Sub`,
+  ],
+  [
+    'Sk3Line',
+    `
+Function Sk3Line(ByVal x1 As Double, ByVal y1 As Double, ByVal z1 As Double, ByVal x2 As Double, ByVal y2 As Double, ByVal z2 As Double) As Object
+    ' In a 3D sketch, in the part's own coordinates.
+    Set Sk3Line = Part.SketchManager.CreateLine(x1, y1, z1, x2, y2, z2)
+    If Sk3Line Is Nothing Then Dbg "   3D CreateLine refused " & x1 & " " & y1 & " " & z1 & " -> " & x2 & " " & y2 & " " & z2
+    If Sk3Line Is Nothing Then Err.Raise 1003, , "a line of the path was not drawn"
+End Function`,
+  ],
+  [
+    'Sk3Arc',
+    `
+Function Sk3Arc(ByVal x1 As Double, ByVal y1 As Double, ByVal z1 As Double, ByVal x2 As Double, ByVal y2 As Double, ByVal z2 As Double, ByVal x3 As Double, ByVal y3 As Double, ByVal z3 As Double) As Object
+    ' Start, end, and a point on the arc between, in a 3D sketch.
+    Set Sk3Arc = Part.SketchManager.Create3PointArc(x1, y1, z1, x2, y2, z2, x3, y3, z3)
+    If Sk3Arc Is Nothing Then Dbg "   3D Create3PointArc refused " & x1 & " " & y1 & " " & z1 & " -> " & x2 & " " & y2 & " " & z2 & " via " & x3 & " " & y3 & " " & z3
+    If Sk3Arc Is Nothing Then Err.Raise 1003, , "an arc of the path was not drawn"
+End Function`,
+  ],
+  [
+    'End3Of',
+    `
+Function End3Of(seg As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Object
+    ' The end of a 3D sketch's line or arc nearest a point of the part.
+    Dim s As Object, e As Object
+    On Error GoTo None
+    Set End3Of = Nothing
+    Set s = seg.GetStartPoint2
+    Set e = seg.GetEndPoint2
+    If (s.X - x) ^ 2 + (s.Y - y) ^ 2 + (s.Z - z) ^ 2 <= (e.X - x) ^ 2 + (e.Y - y) ^ 2 + (e.Z - z) ^ 2 Then Set End3Of = s Else Set End3Of = e
+    Exit Function
+None:
+    Set End3Of = Nothing
+End Function`,
+  ],
+  [
+    'Join3',
+    `
+Function Join3(a As Object, b As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Long
+    ' Two pieces of a path where they meet, merged into one point, or held
+    ' coincident where SolidWorks does not merge them: 0 when joined.
+    Join3 = RelOn("sgMERGEPOINTS", End3Of(a, x, y, z), End3Of(b, x, y, z), Nothing)
+    If Join3 <> 0 Then Join3 = RelOn("sgCOINCIDENT", End3Of(a, x, y, z), End3Of(b, x, y, z), Nothing)
+    Dbg "   path joined at " & x & " " & y & " " & z & ": " & (Join3 = 0)
+End Function`,
+  ],
+  [
+    'SweepKind',
+    `
+Function SweepKind(cut As Boolean) As Long
+    ' swFmSweep and swFmSweepCut, by name from SolidWorks' constant type
+    ' library, which SolidWorks gives a macro it runs: their numbers are
+    ' not written anywhere this macro could be checked against. Without
+    ' the library the names are empty, and the step says so.
+    If cut Then
+        If VarType(swFmSweepCut) = 0 Then Err.Raise 1005, , "the SOLIDWORKS Constant type library is not referenced (Tools > References)"
+        SweepKind = swFmSweepCut
+    Else
+        If VarType(swFmSweep) = 0 Then Err.Raise 1005, , "the SOLIDWORKS Constant type library is not referenced (Tools > References)"
+        SweepKind = swFmSweep
+    End If
+    Dbg "   sweep definition " & SweepKind
+End Function`,
+  ],
+  [
+    'SetMerge',
+    `
+Sub SetMerge(sd As Object, ByVal merge As Boolean)
+    ' Whether the sweep joins the body there is or stands as one of its
+    ' own; the definition's default is left where SolidWorks takes none.
+    On Error Resume Next
+    sd.Merge = merge
+    Dbg "   sweep merge " & merge & ", error " & Err.Number
+End Sub`,
+  ],
+  [
+    'InsertSurfaces',
+    `
+Function InsertSurfaces(name As String) As Object
+    ' The surface bodies of a STEP file beside the macro, inserted into the
+    ' part: SolidWorks inserts a part file only, so the STEP is opened,
+    ' saved as one under a name of its own each run and closed.
+    Dim d As Object
+    Dim e As Long, w As Long
+    Dim p As String
+    Set InsertSurfaces = Nothing
+    Set d = swApp.LoadFile4(Beside(name), "r", swApp.GetImportFileData(Beside(name)), e)
+    If d Is Nothing Then Exit Function
+    If d.GetType <> 1 Then Exit Function ' 1 = swDocPART
+    p = Beside(Left(name, InStrRev(name, ".") - 1) & Format(Now, "-yyyymmdd-hhnnss") & ".SLDPRT")
+    If Not d.Extension.SaveAs3(p, 0, 1, Nothing, Nothing, e, w) Then Exit Function ' 0 = swSaveAsCurrentVersion, 1 = swSaveAsOptions_Silent
+    swApp.CloseDoc d.GetTitle
+    swApp.ActivateDoc3 Part.GetTitle, False, 0, e ' 0 = swUserDecision
+    Set InsertSurfaces = Part.InsertPart3(p, 2, "") ' 2 = swInsertPartImportSurfaces
+    Dbg "   surface " & name & " inserted from " & p
+End Function`,
+  ],
+  [
+    'HidePlanes',
+    `
+Sub HidePlanes()
+    Dim f As Object
+    Dim n As Long
+    Set f = Part.FirstFeature
+    Do While Not f Is Nothing
+        If f.GetTypeName2 = "RefPlane" Then
+            HideFeature f
+            n = n + 1
+        End If
+        Set f = f.GetNextFeature
+    Loop
+    Dbg "   planes hidden: " & n
+End Sub`,
+  ],
+  [
+    'DbgVolume',
+    `
+Sub DbgVolume(ByVal want As Double)
+    ' Every solid body's volume together against ScanRuler's after the same
+    ' feature, both in cubic millimetres: a step made can still be wrong.
+    Dim v As Double
+    v = VolumeOf(Part)
+    If v < 0 Then
+        Dbg "   volume: nothing to measure, ScanRuler " & Format(want, "0.0")
+    Else
+        v = v * 1000000000
+        Dbg "   volume " & Format(v, "0.0") & ", ScanRuler " & Format(want, "0.0") & IIf(Abs(v - want) > 0.001 * Abs(want) + 0.5, "   <-- DIFFERS by " & Format(v - want, "0.0"), "")
+    End If
+End Sub`,
+  ],
+  [
+    'SelSketch',
+    `
+Function SelSketch(sk As Object) As Boolean
+    ' A sketch whose own step failed is Nothing here: said so, not as
+    ' VBA's "object variable not set".
+    If sk Is Nothing Then Err.Raise 1004, , "its sketch was not built"
+    SelSketch = sk.Select2(False, 0)
+End Function`,
   ],
   [
     'SelMark',
@@ -1330,15 +1808,32 @@ End Function`,
 Function SkPt(xf As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Variant
     ' A point of the part, metres, in the open sketch's own coordinates;
     ' one off the sketch plane stops the step.
-    Dim d(2) As Double
-    Dim p As Object
     Dim r As Variant
-    d(0) = x: d(1) = y: d(2) = z
-    Set p = swApp.GetMathUtility.CreatePoint(d)
-    Set p = p.MultiplyTransform(xf)
-    r = p.ArrayData
+    r = XfMul(xf, x, y, z, True)
+    Dbg "   SkPt " & x & " " & y & " " & z & " -> " & DbgArr(r)
     If Abs(r(2)) > 0.000001 Then Err.Raise 1002, , "a point lies off the sketch plane"
     SkPt = r
+End Function`,
+  ],
+  [
+    'XfMul',
+    `
+Function XfMul(xf As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double, moved As Boolean) As Variant
+    ' A point (moved) or a direction of the part in the frame a transform
+    ' takes it to, worked out here from the transform's numbers: in
+    ' SolidWorks 2025 MathUtility.CreatePoint, called from a macro, made
+    ' every point the origin, whatever array it was handed. ArrayData is
+    ' the rotation row by row, the translation, then the scale; a point is
+    ' a row multiplied by the rotation, scaled, then moved.
+    Dim t As Variant
+    Dim r(2) As Double
+    Dim j As Integer
+    t = xf.ArrayData
+    For j = 0 To 2
+        r(j) = (x * t(j) + y * t(3 + j) + z * t(6 + j)) * t(12)
+        If moved Then r(j) = r(j) + t(9 + j)
+    Next j
+    XfMul = r
 End Function`,
   ],
   [
@@ -1347,13 +1842,9 @@ End Function`,
 Function SkDir(xf As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Double
     ' How far a direction of the part runs along the open sketch's normal,
     ' the way its features go: above 0 the same way.
-    Dim d(2) As Double
-    Dim p As Object
     Dim r As Variant
-    d(0) = x: d(1) = y: d(2) = z
-    Set p = swApp.GetMathUtility.CreateVector(d)
-    Set p = p.MultiplyTransform(xf)
-    r = p.ArrayData
+    r = XfMul(xf, x, y, z, False)
+    Dbg "   SkDir " & x & " " & y & " " & z & " -> " & DbgArr(r)
     SkDir = r(2)
 End Function`,
   ],
@@ -1365,6 +1856,7 @@ Function SkLine(xf As Object, ByVal x1 As Double, ByVal y1 As Double, ByVal z1 A
     a = SkPt(xf, x1, y1, z1)
     b = SkPt(xf, x2, y2, z2)
     Set SkLine = Part.SketchManager.CreateLine(a(0), a(1), 0, b(0), b(1), 0)
+    If SkLine Is Nothing Then Dbg "   CreateLine refused " & a(0) & " " & a(1) & " -> " & b(0) & " " & b(1)
     If SkLine Is Nothing Then Err.Raise 1003, , "a line was not drawn"
 End Function`,
   ],
@@ -1390,6 +1882,7 @@ Function SkArc(xf As Object, ByVal x1 As Double, ByVal y1 As Double, ByVal z1 As
     b = SkPt(xf, x2, y2, z2)
     c = SkPt(xf, x3, y3, z3)
     Set SkArc = Part.SketchManager.Create3PointArc(a(0), a(1), 0, b(0), b(1), 0, c(0), c(1), 0)
+    If SkArc Is Nothing Then Dbg "   Create3PointArc refused " & a(0) & " " & a(1) & " -> " & b(0) & " " & b(1) & " via " & c(0) & " " & c(1)
     If SkArc Is Nothing Then Err.Raise 1003, , "an arc was not drawn"
 End Function`,
   ],
@@ -1474,16 +1967,11 @@ Function HVOn(seg As Object, xf As Object, ByVal x As Double, ByVal y As Double,
     ' ScanRuler's level and upright are along its sheet; SolidWorks' along
     ' the sketch's own X and Y, which may lie another way. The relation the
     ' line has in SolidWorks' sketch, or none.
-    Dim d(2) As Double
-    Dim p As Object
     Dim r As Variant
     Dim l As Double
     On Error GoTo Miss
     HVOn = 1
-    d(0) = x: d(1) = y: d(2) = z
-    Set p = swApp.GetMathUtility.CreateVector(d)
-    Set p = p.MultiplyTransform(xf)
-    r = p.ArrayData
+    r = XfMul(xf, x, y, z, False)
     l = Sqr(r(0) ^ 2 + r(1) ^ 2)
     If l <= 0 Then Exit Function
     If Abs(r(1)) / l < 0.000000001 Then
@@ -1531,39 +2019,183 @@ Miss:
 End Function`,
   ],
   [
+    'PickAt',
+    `
+Function PickAt(kind As String, rayType As Long, ByVal x As Double, ByVal y As Double, ByVal z As Double, append As Boolean, mark As Long) As Object
+    ' The face or edge a point lies on, selected with a mark, and only that.
+    ' Found first among the bodies' own, nothing selected on the way: then
+    ' one ray, from just off it along its normal back through the point,
+    ' which meets it before anything else. SelectByID2 picks along the view
+    ' and took faces in front of the point; a wrong pick, once made, did
+    ' not come off the selection again with DeSelect2.
+    Dim o As Object
+    Dim sel As Object
+    Dim d As Variant
+    Dim n As Long
+    Set PickAt = Nothing
+    If kind = "FACE" Then Set o = FaceAt(x, y, z) Else Set o = EdgeAt(x, y, z)
+    If o Is Nothing Then
+        Dbg "   " & kind & " at " & x & " " & y & " " & z & ": no " & kind & " of the bodies passes there"
+        Exit Function
+    End If
+    d = OutAt(o, kind, x, y, z)
+    If Not Part.Extension.SelectByRay(x + 0.00001 * d(0), y + 0.00001 * d(1), z + 0.00001 * d(2), -d(0), -d(1), -d(2), 0.000001, rayType, append, mark, 0) Then
+        Dbg "   " & kind & " at " & x & " " & y & " " & z & ": the ray along " & DbgArr(d) & " selected nothing"
+        Exit Function
+    End If
+    n = Part.SelectionManager.GetSelectedObjectCount2(-1)
+    Set sel = Part.SelectionManager.GetSelectedObject6(n, -1)
+    Dbg "   " & kind & " at " & x & " " & y & " " & z & " along " & DbgArr(d) & ": " & OnIt(sel, x, y, z)
+    If OnIt(sel, x, y, z) Then Set PickAt = sel
+End Function`,
+  ],
+  [
+    'FaceAt',
+    `
+Function FaceAt(ByVal x As Double, ByVal y As Double, ByVal z As Double) As Object
+    ' The face of the part's solid bodies a point lies on; Nothing where none.
+    Dim bodies As Variant, faces As Variant
+    Dim i As Long, j As Long
+    Set FaceAt = Nothing
+    bodies = Part.GetBodies2(0, True) ' 0 = swSolidBody
+    If IsEmpty(bodies) Then Exit Function
+    For i = 0 To UBound(bodies)
+        faces = bodies(i).GetFaces
+        If Not IsEmpty(faces) Then
+            For j = 0 To UBound(faces)
+                If OnIt(faces(j), x, y, z) Then
+                    Set FaceAt = faces(j)
+                    Exit Function
+                End If
+            Next j
+        End If
+    Next i
+End Function`,
+  ],
+  [
+    'EdgeAt',
+    `
+Function EdgeAt(ByVal x As Double, ByVal y As Double, ByVal z As Double) As Object
+    ' The edge of the part's solid bodies a point lies on; Nothing where none.
+    Dim bodies As Variant, edges As Variant
+    Dim i As Long, j As Long
+    Set EdgeAt = Nothing
+    bodies = Part.GetBodies2(0, True) ' 0 = swSolidBody
+    If IsEmpty(bodies) Then Exit Function
+    For i = 0 To UBound(bodies)
+        edges = bodies(i).GetEdges
+        If Not IsEmpty(edges) Then
+            For j = 0 To UBound(edges)
+                If OnIt(edges(j), x, y, z) Then
+                    Set EdgeAt = edges(j)
+                    Exit Function
+                End If
+            Next j
+        End If
+    Next i
+End Function`,
+  ],
+  [
+    'OutAt',
+    `
+Function OutAt(o As Object, kind As String, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Variant
+    ' A direction off a face or an edge at a point, unit long: the face's
+    ' normal there, or the sum of the normals of the two faces an edge
+    ' joins. Which way it points does not matter: a ray from just off the
+    ' point back through it meets the face or edge first either way.
+    Dim r(2) As Double
+    Dim fs As Variant
+    Dim i As Long
+    Dim l As Double
+    If kind = "FACE" Then
+        AddNormal r, o, x, y, z
+    Else
+        fs = o.GetTwoAdjacentFaces2
+        If Not IsEmpty(fs) Then
+            For i = 0 To UBound(fs)
+                If Not fs(i) Is Nothing Then AddNormal r, fs(i), x, y, z
+            Next i
+        End If
+    End If
+    l = Sqr(r(0) ^ 2 + r(1) ^ 2 + r(2) ^ 2)
+    If l > 0 Then
+        r(0) = r(0) / l: r(1) = r(1) / l: r(2) = r(2) / l
+    Else
+        r(2) = 1
+    End If
+    OutAt = r
+End Function`,
+  ],
+  [
+    'AddNormal',
+    `
+Sub AddNormal(r() As Double, ByVal fc As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double)
+    ' A face's normal at a point, added to r: Normal where the face is
+    ' flat, else the surface's, read from EvaluateAtPoint.
+    Dim nv As Variant
+    Dim e As Variant
+    nv = fc.Normal
+    Dbg "   Normal " & DbgArr(nv)
+    If Not IsEmpty(nv) Then
+        If nv(0) ^ 2 + nv(1) ^ 2 + nv(2) ^ 2 > 0 Then
+            r(0) = r(0) + nv(0): r(1) = r(1) + nv(1): r(2) = r(2) + nv(2)
+            Exit Sub
+        End If
+    End If
+    e = fc.GetSurface.EvaluateAtPoint(x, y, z)
+    Dbg "   EvaluateAtPoint " & DbgArr(e)
+    If IsEmpty(e) Then Exit Sub
+    ' The normal first, then the directions and sizes of the curvature:
+    ' a cylinder of 3 read -1 0 0, 0 -1 0, 0 0 -1, 0, 333.3.
+    r(0) = r(0) + e(0): r(1) = r(1) + e(1): r(2) = r(2) + e(2)
+End Sub`,
+  ],
+  [
+    'CombineSel',
+    `
+Function CombineSel(op As Long, b() As Object, mainMark As Long, toolMark As Long) As Object
+    ' Combine as SolidWorks' own example does it: the bodies selected, the
+    ' first with mainMark and the rest with toolMark, then no bodies handed
+    ' over. Handed over as arrays, SolidWorks 2025 combined nothing.
+    ' Each try logs what it had selected.
+    Dim i As Long
+    Dim sd As Object
+    Part.ClearSelection2 True
+    For i = 0 To UBound(b)
+        Set sd = Part.SelectionManager.CreateSelectData
+        If i = 0 Then sd.Mark = mainMark Else sd.Mark = toolMark
+        If Not b(i).Select2(True, sd) Then Dbg "   CombineSel: body " & i & " did not select"
+    Next i
+    Set CombineSel = Part.FeatureManager.InsertCombineFeature(op, Nothing, Nothing)
+    If CombineSel Is Nothing Then Dbg "   CombineSel marks " & mainMark & "/" & toolMark & ": nothing; " & DbgSel() Else Dbg "   CombineSel marks " & mainMark & "/" & toolMark & ": made it"
+End Function`,
+  ],
+  [
+    'OnIt',
+    `
+Function OnIt(ByVal o As Object, ByVal x As Double, ByVal y As Double, ByVal z As Double) As Boolean
+    ' Whether a point lies on a face or an edge, to a micrometre.
+    Dim c As Variant
+    OnIt = False
+    If o Is Nothing Then Exit Function
+    c = o.GetClosestPointOn(x, y, z)
+    OnIt = (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 < 0.000001 ^ 2
+End Function`,
+  ],
+  [
     'SelEdge',
     `
 Function SelEdge(ByVal x As Double, ByVal y As Double, ByVal z As Double, append As Boolean) As Boolean
-    ' The edge through a point, selected for a fillet or a chamfer (mark 1),
-    ' and only that: an edge that merely passes near is not taken.
-    Dim n As Long
-    Dim e As Object
-    Dim c As Variant
-    SelEdge = False
-    If Not Part.Extension.SelectByID2("", "EDGE", x, y, z, append, 1, Nothing, 0) Then Exit Function
-    n = Part.SelectionManager.GetSelectedObjectCount2(-1)
-    Set e = Part.SelectionManager.GetSelectedObject6(n, -1)
-    If e Is Nothing Then Exit Function
-    c = e.GetClosestPointOn(x, y, z)
-    SelEdge = (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 < 0.000001 ^ 2
+    ' The edge through a point, selected for a fillet or a chamfer (mark 1).
+    SelEdge = Not PickAt("EDGE", 1, x, y, z, append, 1) Is Nothing ' 1 = swSelEDGES
 End Function`,
   ],
   [
     'SelFace',
     `
 Function SelFace(ByVal x As Double, ByVal y As Double, ByVal z As Double, append As Boolean, mark As Long) As Boolean
-    ' The face a point lies inside, selected with a mark, and only that: a
-    ' face that merely passes near is not taken.
-    Dim n As Long
-    Dim fc As Object
-    Dim c As Variant
-    SelFace = False
-    If Not Part.Extension.SelectByID2("", "FACE", x, y, z, append, mark, Nothing, 0) Then Exit Function
-    n = Part.SelectionManager.GetSelectedObjectCount2(-1)
-    Set fc = Part.SelectionManager.GetSelectedObject6(n, -1)
-    If fc Is Nothing Then Exit Function
-    c = fc.GetClosestPointOn(x, y, z)
-    SelFace = (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 < 0.000001 ^ 2
+    ' The face a point lies inside, selected with a mark.
+    SelFace = Not PickAt("FACE", 2, x, y, z, append, mark) Is Nothing ' 2 = swSelFACES
 End Function`,
   ],
   [
@@ -1572,16 +2204,11 @@ End Function`,
 Function BodyAt(ByVal x As Double, ByVal y As Double, ByVal z As Double) As Object
     ' The solid body whose face a point lies inside; Nothing where none.
     Dim fc As Object
-    Dim c As Variant
     Set BodyAt = Nothing
     Part.ClearSelection2 True
-    If Not Part.Extension.SelectByID2("", "FACE", x, y, z, False, 0, Nothing, 0) Then Exit Function
-    Set fc = Part.SelectionManager.GetSelectedObject6(1, -1)
+    Set fc = PickAt("FACE", 2, x, y, z, False, 0) ' 2 = swSelFACES
     Part.ClearSelection2 True
-    If fc Is Nothing Then Exit Function
-    c = fc.GetClosestPointOn(x, y, z)
-    If (c(0) - x) ^ 2 + (c(1) - y) ^ 2 + (c(2) - z) ^ 2 >= 0.000001 ^ 2 Then Exit Function
-    Set BodyAt = fc.GetBody
+    If Not fc Is Nothing Then Set BodyAt = fc.GetBody
 End Function`,
   ],
   [
