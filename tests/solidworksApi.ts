@@ -115,6 +115,8 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   // A sweep: the profile selected with mark 1, the path with mark 4.
   CreateDefinition: { on: 'IFeatureManager', args: 'i' },
   CreateFeature: { on: 'IFeatureManager', args: 'o' },
+  // A linear pattern of a body: the body selected with mark 1.
+  InsertMoveCopyBody2: { on: 'IFeatureManager', args: 'ddddddddddbi' },
   Merge: { on: 'ISweepFeatureData', args: '' },
   InsertRefPlane: {
     on: 'IFeatureManager',

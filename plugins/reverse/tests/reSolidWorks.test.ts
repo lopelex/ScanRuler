@@ -249,6 +249,39 @@ describe('a sweep', () => {
   })
 })
 
+describe('a pattern', () => {
+  const puck = () => sketch(1, 'Puck plan', 'z', 0, [{ id: 1, kind: 'circle', c: [0, -60], r: 8 }])
+  const row = (more: Partial<Extract<Feature, { kind: 'pattern' }>> = {}): Feature => ({ id: 3, kind: 'pattern', name: 'Puck row', body: 2, mode: 'linear', axis: { kind: 'world', axis: 'x' }, count: 3, step: 25, visible: true, ...more })
+  const picked = { 3: { id: 3, status: 'ok', picks: { body: [0, -60, 8] } } } as unknown as Record<number, FeatureResult>
+
+  it('copies a body along a line as Move/Copy Body, the body selected where the build found it', () => {
+    const t = translate([puck(), extrude(2, puck(), { kind: 'distance', from: 0, to: 8 }, 'new'), row()], true, { results: picked })
+    expect(t.untranslated).toEqual([])
+    expect(t.translated.at(-1)!.as).toBe('a move/copy body, 2 copies')
+    const st = stepOf(t.macro, 'Puck row')
+    // On the top face, Y up: ScanRuler (0, -60, 8) is SolidWorks (0, 0.008, 0.06).
+    expect(st).toContain('Set q0 = BodyAt(0, 0.008, 0.06)')
+    expect(st).toContain('q1.Mark = 1')
+    // 25 along X, two copies.
+    expect(st).toContain('InsertMoveCopyBody2(0.025, 0, 0, 0, 0, 0, 0, 0, 0, 0, True, 2)')
+  })
+
+  it('turns copies about an axis along Z, a pitch apart, about a point on it', () => {
+    const base = [puck(), extrude(2, puck(), { kind: 'distance', from: 0, to: 8 }, 'new')]
+    // Four round the Z axis: 90° apart. ScanRuler's Z is SolidWorks' Y.
+    const t = translate([...base, row({ mode: 'circular', axis: { kind: 'world', axis: 'z' }, count: 4, step: 360 })], true, { results: picked })
+    expect(t.untranslated).toEqual([])
+    expect(stepOf(t.macro, 'Puck row')).toContain(`InsertMoveCopyBody2(0, 0, 0, 0, 0, 0, 0, 0, ${(Math.PI / 2).toFixed(12)}, 0, True, 3)`)
+  })
+
+  it('falls back on a pattern whose body the build did not place', () => {
+    const base = [puck(), extrude(2, puck(), { kind: 'distance', from: 0, to: 8 }, 'new')]
+    const t = translate([...base, row()])
+    expect(t.fallbackAt).toBe('Puck row')
+    expect(t.untranslated[0].why).toMatch(/build again/)
+  })
+})
+
 describe('a revolve', () => {
   it('turns a profile about a centre line of its sketch', () => {
     const rect = rectangle(1, [5, 0], [10, 20])

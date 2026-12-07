@@ -35,7 +35,7 @@ import { addScaled, cross, dot, normalize, sub } from '../../../src/core/vec'
 import type { BuildStep, PlaneGeometry, ResolveContext } from './buildSteps'
 import type { FeatureResult } from './buildTypes'
 import type { LoopPiece } from './kernelTypes'
-import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, type RevolveFeature, type SketchFeature, toolsOf } from './features'
+import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, patternPitch, type RevolveFeature, type SketchFeature, toolsOf } from './features'
 import { liftPoint } from './profiles'
 import { loopGeometry, matchRegions, mergeRegions, pointInPolygon, type ProfilePiece2, type Region, regionsByPick } from './regions'
 import { resolveFeatures } from './resolve'
@@ -475,6 +475,8 @@ class Writer {
         return this.revolve(f, step)
       case 'sweep':
         return this.sweep(f, step)
+      case 'pattern':
+        return this.pattern(f, step)
       case 'fillet':
         return this.round(f, step)
       case 'chamfer':
@@ -746,6 +748,52 @@ class Writer {
     ])
     this.made(f.id, step.op)
     return cut ? 'a swept cut' : 'a sweep'
+  }
+
+  /**
+   * A pattern of a body as SolidWorks' Move/Copy Body, the body selected
+   * where the build found a point on it alone and copied count − 1 times,
+   * each copy a body of its own as the pattern's are in ScanRuler where
+   * they do not touch: a step apart along the direction, or a pitch apart
+   * about the axis — turned about a point by angles about SolidWorks' X, Y
+   * and Z, so an axis along one of them.
+   */
+  private pattern(f: Extract<Feature, { kind: 'pattern' }>, step: BuildStep | undefined): string {
+    if (!step || step.kind !== 'pattern') return refuse('it did not resolve')
+    if (step.grid && step.grid.count > 1) refuse('a pattern in two directions is not written yet')
+    const at = this.built(f)?.picks?.body
+    if (!at) refuse('its body has no point that lies on it alone to select it by, or is not known from the last build — build again')
+    const d = normalize(step.dir)
+    if (!d) refuse('it has no direction')
+    let args: string
+    if (step.mode === 'linear') {
+      const move = toSolidWorks(d!.map((x) => x * step.step) as Vec3, this.upY)
+      args = `${m(move[0])}, ${m(move[1])}, ${m(move[2])}, 0, 0, 0, 0, 0, 0, 0`
+    } else {
+      const axis = toSolidWorks(d!, this.upY)
+      const k = axis.findIndex((x) => Math.abs(Math.abs(x) - 1) < 1e-9)
+      if (k < 0) refuse('its axis is not along X, Y or Z, the axes SolidWorks turns a copied body about')
+      // ScanRuler turns by the right hand about its axis, SolidWorks about
+      // its own X, Y or Z: against it where the axis points the other way.
+      const turn = [0, 0, 0]
+      turn[k] = Math.sign(axis[k]) * patternPitch(step.step, step.count)
+      args = `0, 0, 0, 0, ${pt(step.origin, this.upY)}, ${turn.map((t) => rad(t)).join(', ')}`
+    }
+    this.step(f.name, [
+      'EndSketch',
+      `Set q0 = BodyAt(${pt(at!, this.upY)})`,
+      'Need Not q0 Is Nothing, "its body was not found where ScanRuler had it"',
+      'Part.ClearSelection2 True',
+      'Set q1 = Part.SelectionManager.CreateSelectData',
+      'q1.Mark = 1',
+      'Need q0.Select2(False, q1), "its body was not selected"',
+      'Dbg "   " & DbgSel()',
+      `Set feat = Part.FeatureManager.InsertMoveCopyBody2(${args}, True, ${step.count - 1})`,
+      "' TransX, TransY, TransZ, TransDist, RotPointX, RotPointY, RotPointZ, RotAngleX, RotAngleY, RotAngleZ, BCopy, NumCopies; the body with mark 1",
+      'Need Not feat Is Nothing, "SolidWorks did not make it"',
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    return `a move/copy body, ${step.count - 1} cop${step.count - 1 === 1 ? 'y' : 'ies'}`
   }
 
   /** A sweep's path as a 3D sketch, in the part's coordinates: each line
@@ -1133,7 +1181,6 @@ const WHY_NOT: Partial<Record<Feature['kind'], string>> = {
   loft: 'a loft over fitted profiles is not written yet',
   moveFace: 'a moved face is not written yet',
   deleteFace: 'a deleted face is not written yet',
-  pattern: 'a pattern needs its bodies and axis picked on the part, which the macro does not do yet',
   thread: 'a modelled thread is not written yet',
   import: 'an imported STEP body comes over with the bodies',
   moveBody: 'a moved body is not written yet',

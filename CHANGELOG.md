@@ -37,6 +37,10 @@ saves carry the same number as `appVersion`. How a release is cut is in
   ScanRuler: SolidWorks leaned the face picked alone. Exported from the
   development server, the macro's log now gives the part's volume beside
   ScanRuler's after each feature, and marks where they differ.
+  A pattern of a body is now written as SolidWorks' Move/Copy Body, the
+  copies a step apart along a line, or a pitch apart about an axis along
+  X, Y or Z; a pattern in two directions or about a slanted axis still
+  falls back on the STEP bodies.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

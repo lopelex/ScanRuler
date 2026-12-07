@@ -2268,6 +2268,20 @@ export class Builder {
     return `${tried}; ${bodies.length === 2 ? 'both bodies check' : 'every body checks'} valid alone, so the trouble is where they meet — faces flush on one another or touching along a line: make them overlap, or move one a hair`
   }
 
+  /** A point on a solid's skin on no other body's, that SolidWorks
+   *  selects it by — measured only against the bodies whose boxes come
+   *  near. */
+  private pointAlone(b: Body): Vec3 | null {
+    const k = this.kernel
+    const pad: Vec3 = [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]
+    const own = k.extent(b.shape)
+    const near = [...this.bodies.values()].filter((o) => o !== b && !o.surface).filter((o) => {
+      const box = k.extent(o.shape)
+      return boxesMeet(own, { min: sub(box.min, pad), max: add(box.max, pad) })
+    })
+    return k.pointOnBodyAlone(b.shape, near.map((o) => o.shape), PICK_CLEAR_MM)
+  }
+
   /** Every solid body's volume together, mm³, each body measured once:
    *  most steps change one body of a few. */
   private solidVolume(): number {
@@ -2486,16 +2500,7 @@ export class Builder {
         if (step.keep) this.pick(() => ({ why: 'it keeps its tools as bodies, and SolidWorks\' Combine uses them up' }))
         else if (others.length > 0 || family.length !== toolsOf(step).length) this.pick(() => ({ why: 'a body or a tool it combines is in pieces, each a body of its own in SolidWorks' }))
         else {
-          this.pick(() => {
-            // Only the bodies whose boxes come near are measured against.
-            const solids = [...this.bodies.values()].filter((b) => !b.surface).map((b) => ({ b, box: k.extent(b.shape) }))
-            const alone = (b: Body) => {
-              const own = k.extent(b.shape)
-              const near = solids.filter((o) => o.b !== b && boxesMeet(own, { min: sub(o.box.min, [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]), max: add(o.box.max, [PICK_CLEAR_MM, PICK_CLEAR_MM, PICK_CLEAR_MM]) }))
-              return k.pointOnBodyAlone(b.shape, near.map((o) => o.b.shape), PICK_CLEAR_MM)
-            }
-            return { body: alone(body), tools: tools.map(alone) }
-          })
+          this.pick(() => ({ body: this.pointAlone(body), tools: tools.map((t) => this.pointAlone(t)) }))
         }
         const heldBody = others.length > 0 ? k.fuseAll([body.shape, ...others.map((b) => b.shape)]) : null
         const into: Body = heldBody ? { ...body, shape: heldBody } : body
@@ -2581,6 +2586,8 @@ export class Builder {
         // Every face of an offset is new, and the offset's own.
         return { shape: k.offsetSolid(body.shape, step.distance), history: new Map() }
       case 'pattern': {
+        // The body the export selects for SolidWorks' Move/Copy Body.
+        this.pick(() => ({ body: this.pointAlone(body) }))
         const row = k.pattern(body.shape, step.mode, step.origin, step.dir, step.count, step.step)
         let shape = row
         // A grid: the row, repeated along the second direction.
