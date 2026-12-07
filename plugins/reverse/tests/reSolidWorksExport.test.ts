@@ -100,10 +100,18 @@ describe('Export for SolidWorks', () => {
     // The fillet's edges: four on the top, each selected at its middle,
     // turned — the top at ScanRuler Z 10 is SolidWorks Y 0.01.
     const round = macro.slice(macro.indexOf("' Round\r\n"))
-    const picks = [...round.slice(0, round.indexOf('Done')).matchAll(/SelEdge\(([^,]+), ([^,]+), ([^,]+),/g)]
+    const roundStep = round.slice(0, round.indexOf('Done'))
+    const picks = [...roundStep.slice(0, roundStep.indexOf('If feat Is Nothing')).matchAll(/SelEdge\(([^,]+), ([^,]+), ([^,]+),/g)]
     expect(picks.length).toBe(4)
     for (const p of picks) expect(Number(p[2])).toBeCloseTo(0.01, 9)
-    expect(round).toContain('FeatureFillet3(195, 0.001,')
+    expect(round).toContain('FeatureFillet3(195, 0.001, 0, 0, 0, 0, 0,')
+    // Refused, it is tried again with the edges selected afresh: keeping
+    // the edges, keeping the surfaces, then without keeping features.
+    expect(roundStep.split('If feat Is Nothing Then\r\n').length - 1).toBe(3)
+    expect(roundStep.match(/SelEdge\(/g)!.length).toBe(16)
+    expect(roundStep).toContain('FeatureFillet3(195, 0.001, 0, 0, 0, 1, 0,')
+    expect(roundStep).toContain('FeatureFillet3(195, 0.001, 0, 0, 0, 2, 0,')
+    expect(roundStep).toContain('FeatureFillet3(3, 0.001, 0, 0, 0, 0, 0,')
 
     // The volume the macro holds the part against is the body's.
     const bodies = useReverse.getState().bodies

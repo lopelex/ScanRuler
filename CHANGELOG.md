@@ -49,6 +49,12 @@ saves carry the same number as `appVersion`. How a release is cut is in
   surface of its sketch, one way or both from the sketch plane. The volume
   the development log compares after a feature taken over from an earlier
   build is now the part's as it stands, not as it stood in that build.
+  A tapered extrude or cut is now written with SolidWorks' draft on each
+  direction it runs, inward where ScanRuler's taper narrows the profile
+  and outward where it widens it, instead of falling back on the STEP
+  bodies there. A fillet SolidWorks refuses is tried again keeping the
+  edges, then the surfaces, then without keeping the features it cuts
+  through, before the step is given up.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

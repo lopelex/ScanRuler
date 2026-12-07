@@ -563,7 +563,14 @@ class Writer {
     if (!step || step.kind !== 'extrude') return refuse('it did not resolve')
     if (step.faceProfile) refuse('it pulls a face of a body, not a sketch')
     if (step.along) refuse('it is swept askew of its sketch plane')
-    if (Math.abs(step.draftDeg) > 1e-9) refuse('it has a taper')
+    // A taper is SolidWorks' draft on each direction the extrusion runs.
+    // Both lean the sides from the profile — ScanRuler's at the sketch
+    // plane, or at the end of the extent nearest it, which is where the
+    // profile is moved to below — and both narrow the profile, a boss's or
+    // a cut's, as it goes: ScanRuler's positive taper is SolidWorks'
+    // inward draft, its negative one an outward draft.
+    const tapered = Math.abs(step.draftDeg) > 1e-9
+    if (tapered && Math.abs(step.draftDeg) >= 89) refuse('its taper is too steep for a draft')
     const sketch = this.input.features.find((x): x is SketchFeature => x.kind === 'sketch' && x.id === f.sketchId)
     if (!sketch) refuse('its sketch is gone')
     const n = normalize(step.dir)!
@@ -629,10 +636,18 @@ class Writer {
     const out = cut ? -1 : 1
     const merge = step.op === 'join' ? 'True' : 'False'
     const lines = ['EndSketch', 'Part.ClearSelection2 True', `Need SelSketch(${d.feature}), "the sketch was not selected"`]
+    // Dchk1, Dchk2, Ddir1, Ddir2 (True = outward), Dang1, Dang2: the draft
+    // on the directions that run, none on a second one that does not.
+    const draftArgs = (sd: boolean): string => {
+      if (!tapered) return 'False, False, False, False, 0, 0'
+      const out = step.draftDeg < 0 ? 'True' : 'False'
+      const a = rad(Math.abs(step.draftDeg))
+      return sd ? `True, False, ${out}, False, ${a}, 0` : `True, True, ${out}, ${out}, ${a}, ${a}`
+    }
     const call = (sd: boolean, dirExpr: string, t1: number, t2: number, d1: string, d2: string) =>
       cut
-        ? `Set feat = Part.FeatureManager.FeatureCut4(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)`
-        : `Set feat = Part.FeatureManager.FeatureExtrusion3(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, False, False, False, False, 0, 0, False, False, False, False, ${merge}, True, True, 0, 0, False)`
+        ? `Set feat = Part.FeatureManager.FeatureCut4(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, ${draftArgs(sd)}, False, False, False, False, False, True, True, True, True, False, 0, 0, False, False)`
+        : `Set feat = Part.FeatureManager.FeatureExtrusion3(${sd ? 'True' : 'False'}, False, ${dirExpr}, ${t1}, ${t2}, ${d1}, ${d2}, ${draftArgs(sd)}, False, False, False, False, ${merge}, True, True, 0, 0, False)`
     let as: string
     if (through === 'all') {
       lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${sense * out} < 0`, call(true, 'flip', 1, 0, '0', '0'), "' 1 = swEndCondThroughAll")
@@ -654,15 +669,19 @@ class Writer {
       const way = lo >= 0 ? 1 : -1
       lines.push(`flip = SkDir(${d.xf}, ${nn}) * ${way * out} < 0`, call(true, 'flip', 0, 0, m(length), '0'), "' 0 = swEndCondBlind")
       as = `${cut ? 'a cut' : 'an extrude'}, blind`
-    } else if (Math.abs(hi + lo) < 1e-9) {
+    } else if (Math.abs(hi + lo) < 1e-9 && !tapered) {
       lines.push(call(true, 'False', 6, 0, m(hi - lo), '0'), "' 6 = swEndCondMidPlane")
       as = `${cut ? 'a cut' : 'an extrude'}, mid plane`
     } else {
       // Both ways, unequal: direction 1 is the sketch's own normal (a
       // cut's, against it), which may face either way of ScanRuler's.
+      // Equal halves come here too when tapered: each direction's draft
+      // leans from the sketch plane, as ScanRuler's taper does, where a
+      // mid plane's one draft is not said to.
       lines.push(`If SkDir(${d.xf}, ${nn}) * ${out} > 0 Then`, `    d1 = ${m(hi)}: d2 = ${m(-lo)}`, 'Else', `    d1 = ${m(-lo)}: d2 = ${m(hi)}`, 'End If', call(false, 'False', 0, 0, 'd1', 'd2'), "' 0, 0 = swEndCondBlind both ways")
       as = `${cut ? 'a cut' : 'an extrude'}, both ways`
     }
+    if (tapered) as += `, drafted ${Math.abs(step.draftDeg).toFixed(2)}° ${step.draftDeg > 0 ? 'in' : 'out'}`
     lines.push(`Need Not feat Is Nothing, "SolidWorks did not make it"`, `NameAs feat, ${this.name(f.name)}`)
     this.step(f.name, lines)
     this.made(f.id, step.op)
@@ -857,11 +876,30 @@ class Writer {
     const select = edges!.map((e, i) => `Need SelEdge(${pt(e.mid, this.upY)}, ${i === 0 ? 'False' : 'True'}), "an edge was not found where ScanRuler had it"`)
     const lines = ['EndSketch', 'Part.ClearSelection2 True', ...select]
     if (step.kind === 'fillet') {
+      const call = (options: number, overflow: number) =>
+        `Set feat = Part.FeatureManager.FeatureFillet3(${options}, ${m(step.radius)}, 0, 0, 0, ${overflow}, 0, r${f.id}0, r${f.id}1, r${f.id}2, r${f.id}3, r${f.id}4, r${f.id}5, r${f.id}6)`
       lines.push(
         'Dim r' + f.id + '0 As Variant, r' + f.id + '1 As Variant, r' + f.id + '2 As Variant, r' + f.id + '3 As Variant, r' + f.id + '4 As Variant, r' + f.id + '5 As Variant, r' + f.id + '6 As Variant',
-        `Set feat = Part.FeatureManager.FeatureFillet3(195, ${m(step.radius)}, 0, 0, 0, 0, 0, r${f.id}0, r${f.id}1, r${f.id}2, r${f.id}3, r${f.id}4, r${f.id}5, r${f.id}6)`,
+        call(195, 0),
         "' Options 195 = swFeatureFilletPropagate 1 + swFeatureFilletUniformRadius 2 + swFeatureFilletAttachEdges 64 + swFeatureFilletKeepFeatures 128; R1; Rad2; Rho; Ftyp 0 = simple; OverflowType 0 = default; ConicRhoType 0; then the per-edge arrays, left empty",
       )
+      // A round the kernel made where it runs over onto the faces beside
+      // it, SolidWorks' default overflow may refuse (a drain's blend of
+      // R8.5 onto a nearly flat floor did): it is tried again keeping the
+      // edges, then the surfaces, then without keeping the features it
+      // would cut through — the same round, reached another way. The
+      // volume after it says whether what came out is ScanRuler's.
+      for (const [options, overflow, what] of [[195, 1, 'keeping the edges'], [195, 2, 'keeping the surfaces'], [3, 0, 'without keeping features']] as const) {
+        lines.push(
+          'If feat Is Nothing Then',
+          `    Dbg "   the fillet failed; again, ${what}"`,
+          '    Part.ClearSelection2 True',
+          ...select.map((l) => `    ${l}`),
+          `    ${call(options, overflow)}`,
+          'End If',
+        )
+      }
+      lines.push(`' OverflowType 1 = swFilletOverFlowType_KeepEdge, 2 = swFilletOverFlowType_KeepSurface; Options 3 = propagate + uniform radius`)
     } else {
       lines.push(
         `Set feat = Part.FeatureManager.InsertFeatureChamfer(0, 2, ${m(step.distance)}, 0, ${m(step.distance)}, 0, 0, 0)`,

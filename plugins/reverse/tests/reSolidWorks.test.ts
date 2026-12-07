@@ -184,6 +184,28 @@ describe('a plate with a hole', () => {
     expect(stepOf(t.macro, 'Plane for Extrude 2 profile')).toContain('CreatePoint(0, 0.003, 0)')
     expect(stepOf(t.macro, 'Extrude 2')).toMatch(/FeatureExtrusion3\(True, False, flip, 0, 0, 0\.005, 0,/)
   })
+
+  it('drafts a tapered extrude, inward where it narrows and outward where it widens', () => {
+    const rect = rectangle(1, [0, 0], [10, 10])
+    const s = sketch(1, 'Base', 'z', 0, rect.entities, rect.constraints)
+    const boss = { ...extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), draftDeg: 10 }
+    const pocket = { ...extrude(3, s, { kind: 'distance', from: 0, to: 2 }, 'cut'), draftDeg: -45 }
+    const t = translate([s, boss, pocket])
+    expect(t.fallbackAt).toBeNull()
+    // Dchk1, Dchk2, Ddir1 (True = outward), Ddir2, Dang1, Dang2 in radians.
+    expect(stepOf(t.macro, 'Extrude 2')).toMatch(/FeatureExtrusion3\(True, False, flip, 0, 0, 0\.005, 0, True, False, False, False, 0\.1745329\d*, 0,/)
+    expect(stepOf(t.macro, 'Extrude 3')).toMatch(/FeatureCut4\(True, False, flip, 0, 0, 0\.002, 0, True, False, True, False, 0\.7853981\d*, 0,/)
+    expect(t.translated.find((r) => r.feature === 'Extrude 2')!.as).toBe('an extrude, blind, drafted 10.00° in')
+  })
+
+  it('drafts both ways from the sketch plane, a mid plane too, as the taper leans', () => {
+    const rect = rectangle(1, [0, 0], [10, 10])
+    const s = sketch(1, 'Base', 'z', 0, rect.entities, rect.constraints)
+    const t = translate([s, { ...extrude(2, s, { kind: 'distance', from: -3, to: 3 }, 'new'), draftDeg: 5 }])
+    const ex = stepOf(t.macro, 'Extrude 2')
+    expect(ex).not.toContain(', 6, 0,')
+    expect(ex).toMatch(/FeatureExtrusion3\(False, False, False, 0, 0, d1, d2, True, True, False, False, 0\.0872664\d*, 0\.0872664\d*,/)
+  })
 })
 
 describe('a sweep', () => {
