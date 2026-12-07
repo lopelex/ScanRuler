@@ -35,7 +35,7 @@ import { addScaled, cross, dot, normalize, sub } from '../../../src/core/vec'
 import type { BuildStep, PlaneGeometry, ResolveContext } from './buildSteps'
 import type { FeatureResult } from './buildTypes'
 import type { LoopPiece } from './kernelTypes'
-import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, patternPitch, type RevolveFeature, type SketchFeature, toolsOf } from './features'
+import { type ExtrudeFeature, type Feature, FULL_TURN_DEG, patternPitch, referencesOf, type RevolveFeature, type SketchFeature, toolsOf } from './features'
 import { liftPoint } from './profiles'
 import { loopGeometry, matchRegions, mergeRegions, pointInPolygon, type ProfilePiece2, type Region, regionsByPick } from './regions'
 import { resolveFeatures } from './resolve'
@@ -78,6 +78,9 @@ export interface SolidWorksInput {
   /** The STEP file of the bodies the macro opens where it stops, written
    *  beside it. */
   stepName: string
+  /** The bodies the last build made, by id: a freeform surface comes over
+   *  as its own body only where it is among them. Absent: none does. */
+  bodies?: readonly number[]
   /** The bodies' volume, mm³ — what the macro holds the part against. */
   volume: number | null
   /** The volume of the solid bodies written to the STEP file, mm³, where
@@ -99,6 +102,15 @@ export interface SolidWorksTranslation {
    *  bodies in its place; null when every feature came over. */
   fallbackAt: string | null
   macroSteps: number
+  /** The freeform surfaces the macro inserts where they stand in the tree,
+   *  each from a STEP file of its own written beside it: the body by id. */
+  standIns: SolidWorksStandIn[]
+}
+
+export interface SolidWorksStandIn {
+  feature: string
+  body: number
+  file: string
 }
 
 /** A feature that cannot be translated, and why. */
@@ -155,6 +167,9 @@ class Writer {
   /** The features that made a solid body so far: a feature that works on
    *  one body is SolidWorks' alike only while there is one. */
   private readonly makers = new Set<number>()
+  private readonly standIns: SolidWorksStandIn[] = []
+  /** The features after the one being written, unsuppressed. */
+  private later: readonly Feature[] = []
   private serial = 0
 
   constructor(private readonly input: SolidWorksInput) {
@@ -174,8 +189,9 @@ class Writer {
     for (const s of resolveFeatures(features, ctx, regionsOf)) steps.set(s.id, s)
     this.prepare()
     let fallbackAt: string | null = null
-    for (const f of features) {
+    for (const [i, f] of features.entries()) {
       if (f.suppressed) continue
+      this.later = features.slice(i + 1).filter((g) => !g.suppressed)
       if (fallbackAt !== null) {
         this.untranslated.push({ feature: f.name, kind: f.kind, why: `after ${fallbackAt}, which the STEP bodies stand in for` })
         continue
@@ -219,6 +235,7 @@ class Writer {
       untranslated: this.untranslated,
       fallbackAt,
       macroSteps: this.macro.stepCount,
+      standIns: this.standIns,
     }
   }
 
@@ -477,6 +494,9 @@ class Writer {
         return this.sweep(f, step)
       case 'pattern':
         return this.pattern(f, step)
+      case 'network':
+      case 'surface':
+        return this.standIn(f)
       case 'fillet':
         return this.round(f, step)
       case 'chamfer':
@@ -929,6 +949,9 @@ class Writer {
   private shell(f: Extract<Feature, { kind: 'shell' }>, step: BuildStep | undefined): string {
     if (!step || step.kind !== 'shell') return refuse('it did not resolve')
     const note = this.built(f)?.note
+    // Not even a shell built the long way, by offset and cut: where the
+    // kernel's thick solid gave up, SolidWorks' shell gave up on it too
+    // (error 1001 in SolidWorks 2025), and the part went on without it.
     if (note) refuse(`it was made its own way in ScanRuler (${note})`)
     const at = step.faces.length === 0 ? [] : this.facePoints(f)
     if (at.length === 0) refuse('it is closed, hollow inside, and the macro opens a shell by its faces')
@@ -1087,6 +1110,28 @@ class Writer {
       `NameAs feat, ${this.name(f.name)}`,
     ])
     return 'a cut through all from the plane'
+  }
+
+  /** A freeform surface SolidWorks has no feature for — a patch network,
+   *  a surface fitted to the scan — comes over as the body it is: written to
+   *  a STEP file of its own and inserted as a surface where it stands, so
+   *  the features after it are still built. Only while nothing after it
+   *  works on it: the file holds the body as the build ends, not as the
+   *  feature left it. */
+  private standIn(f: Extract<Feature, { kind: 'network' | 'surface' }>): string {
+    const why = f.kind === 'network' ? 'a patch network has no SolidWorks feature' : (WHY_NOT.surface ?? 'it has no SolidWorks feature')
+    if (!this.input.bodies?.includes(f.id)) refuse(`${why}, and the build made no surface of it to bring over`)
+    const after = this.later.find((g) => referencesOf(g).some((id) => Math.floor(id) === f.id))
+    if (after) refuse(`${why}, and ${after.name} works on it after, so the surface as it ends would not be the one it made`)
+    const file = solidWorksStandInName(this.input.stepName, this.standIns.length + 1)
+    this.standIns.push({ feature: f.name, body: f.id, file })
+    this.step(f.name, [
+      'EndSketch',
+      `Set feat = InsertSurfaces(${str(file)})`,
+      `Need Not feat Is Nothing, "the surface from " & ${str(file)} & " was not inserted: put it beside the macro"`,
+      `NameAs feat, ${this.name(f.name)}`,
+    ])
+    return `a surface inserted from ${file}`
   }
 
   // ---- the end -------------------------------------------------------------
@@ -1452,12 +1497,19 @@ export function solidWorksNames(stem: string): { zip: string; step: string; macr
   return { zip: `${stem}-solidworks.zip`, step: `${stem}-bodies.step`, macro: `${stem}-features.swb`, report: `${stem}-solidworks.txt` }
 }
 
+/** The STEP file the `n`th freeform surface the macro inserts is written
+ *  to, beside the bodies' own. */
+export function solidWorksStandInName(stepName: string, n: number): string {
+  return `${stepName.replace(/\.ste?p$/i, '')}-surface-${n}.step`
+}
+
 /** The ZIP an export for SolidWorks is: the bodies' STEP, the macro and a
  *  short report of what came over, under one stem — the macro opens the
  *  STEP from beside itself where it stops translating. */
-export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorksTranslation, 'macro' | 'translated' | 'untranslated' | 'fallbackAt'>): Uint8Array {
+export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorksTranslation, 'macro' | 'translated' | 'untranslated' | 'fallbackAt'>, standIns: Readonly<Record<string, string>> = {}): Uint8Array {
   const n = solidWorksNames(stem)
   return zipSync({
+    ...Object.fromEntries(Object.entries(standIns).map(([file, text]) => [file, strToU8(text)])),
     [n.step]: strToU8(stepText),
     [n.macro]: macroBytes(t.macro),
     [n.report]: macroBytes(solidWorksReport(t, n.step, n.macro)),
@@ -1602,6 +1654,28 @@ Sub SetMerge(sd As Object, ByVal merge As Boolean)
     sd.Merge = merge
     Dbg "   sweep merge " & merge & ", error " & Err.Number
 End Sub`,
+  ],
+  [
+    'InsertSurfaces',
+    `
+Function InsertSurfaces(name As String) As Object
+    ' The surface bodies of a STEP file beside the macro, inserted into the
+    ' part: SolidWorks inserts a part file only, so the STEP is opened,
+    ' saved as one under a name of its own each run and closed.
+    Dim d As Object
+    Dim e As Long, w As Long
+    Dim p As String
+    Set InsertSurfaces = Nothing
+    Set d = swApp.LoadFile4(Beside(name), "r", swApp.GetImportFileData(Beside(name)), e)
+    If d Is Nothing Then Exit Function
+    If d.GetType <> 1 Then Exit Function ' 1 = swDocPART
+    p = Beside(Left(name, InStrRev(name, ".") - 1) & Format(Now, "-yyyymmdd-hhnnss") & ".SLDPRT")
+    If Not d.Extension.SaveAs3(p, 0, 1, Nothing, Nothing, e, w) Then Exit Function ' 0 = swSaveAsCurrentVersion, 1 = swSaveAsOptions_Silent
+    swApp.CloseDoc d.GetTitle
+    swApp.ActivateDoc3 Part.GetTitle, False, 0, e ' 0 = swUserDecision
+    Set InsertSurfaces = Part.InsertPart3(p, 2, "") ' 2 = swInsertPartImportSurfaces
+    Dbg "   surface " & name & " inserted from " & p
+End Function`,
   ],
   [
     'HidePlanes',

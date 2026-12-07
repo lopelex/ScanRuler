@@ -41,6 +41,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
   copies a step apart along a line, or a pitch apart about an axis along
   X, Y or Z; a pattern in two directions or about a slanted axis still
   falls back on the STEP bodies.
+  A freeform surface, a patch network or a surface
+  fitted to the scan, now comes over as a surface of its own: it is written
+  to a STEP file beside the macro and inserted where it stands in the tree,
+  so the features after it are still built, as long as nothing after it
+  works on that surface.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

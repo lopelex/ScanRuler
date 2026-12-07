@@ -495,6 +495,15 @@ describe('features on faces and bodies, selected where the build found them', ()
     expect(t.macro).toContain('Function SelFace(')
   })
 
+  it('falls back on a shell the kernel built the long way', () => {
+    const s = block()
+    const shell: Feature = { id: 3, kind: 'shell', name: 'Shell 3', body: 2, faces: [face([5, 5, 5], [0, 0, 1])], thickness: 1, visible: true }
+    const results = { 3: { id: 3, status: 'ok' as const, note: 'Built the long way, by offset and cut.', picks: { faces: [[5, 5, 5]] as [number, number, number][] } } }
+    const t = translate([s, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), shell], true, { results })
+    expect(t.fallbackAt).toBe('Shell 3')
+    expect(t.untranslated[0].why).toMatch(/its own way/)
+  })
+
   it('falls back on a shell whose faces the last build did not place', () => {
     const s = block()
     const shell: Feature = { id: 3, kind: 'shell', name: 'Shell 3', body: 2, faces: [face([5, 5, 5], [0, 0, 1])], thickness: 1, visible: true }
@@ -601,5 +610,53 @@ describe('features on faces and bodies, selected where the build found them', ()
     expect(st).toContain('Need SelFace(0.005, 0.007, -0.005, True, 1)')
     expect(st).toMatch(/FeatureExtrusion3\(True, False, flip, 4, 0,/)
     expect(toFace({}).fallbackAt).toBe('Extrude 4')
+  })
+})
+
+describe('a freeform surface', () => {
+  const patch = {
+    id: 3,
+    kind: 'network',
+    name: 'Patch 3',
+    nodes: [
+      { id: 1, at: [0, 0, 20] },
+      { id: 2, at: [10, 0, 20] },
+      { id: 3, at: [10, 10, 21] },
+      { id: 4, at: [0, 10, 20] },
+    ],
+    curves: [
+      { id: 5, from: 1, to: 2, via: [] },
+      { id: 6, from: 2, to: 3, via: [] },
+      { id: 7, from: 3, to: 4, via: [] },
+      { id: 8, from: 4, to: 1, via: [] },
+    ],
+    cells: [{ seed: [5, 5, 20], corners: [1, 2, 3, 4] }],
+    spans: {},
+    fit: { smoothness: 0.001 },
+    visible: true,
+  } as unknown as Feature
+  const results = { 3: { id: 3, status: 'ok' as const } }
+  const block = () => {
+    const rect = rectangle(1, [0, 0], [10, 10])
+    return sketch(1, 'Base', 'z', 0, rect.entities, rect.constraints)
+  }
+
+  it('comes over as its own surface, inserted where it stands, and the tree goes on', () => {
+    const s = block()
+    const t = translate([s, patch, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new')], true, { bodies: [2, 3], results })
+    expect(t.fallbackAt).toBeNull()
+    expect(t.standIns).toEqual([{ feature: 'Patch 3', body: 3, file: 'part-bodies-surface-1.step' }])
+    expect(stepOf(t.macro, 'Patch 3')).toContain('Set feat = InsertSurfaces("part-bodies-surface-1.step")')
+    expect(t.macro).toContain('Part.InsertPart3(p, 2, "")')
+    expect(t.translated.map((r) => r.feature)).toContain('Extrude 2')
+  })
+
+  it('falls back where a feature after it works on it', () => {
+    const s = block()
+    const join: Feature = { id: 6, kind: 'boolean', name: 'Combine 6', op: 'union', body: 3, tool: 2, visible: true } as unknown as Feature
+    const t = translate([s, patch, extrude(2, s, { kind: 'distance', from: 0, to: 5 }, 'new'), join], true, { bodies: [2, 3], results })
+    expect(t.fallbackAt).toBe('Patch 3')
+    expect(t.untranslated[0].why).toMatch(/Combine 6 works on it after/)
+    expect(t.standIns).toEqual([])
   })
 })
