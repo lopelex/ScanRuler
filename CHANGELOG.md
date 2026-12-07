@@ -25,7 +25,8 @@ saves carry the same number as `appVersion`. How a release is cut is in
   thirty-odd steps no longer stops the Basic editor with "procedure too
   large": each step is now a procedure of its own. A combine of a body that
   lies inside its tool, as one trimmed by a prism round it, is now written
-  as a combine rather than left to the STEP bodies.
+  as a combine rather than left to the STEP bodies. The planes the macro
+  makes for its sketches are now hidden at the end, as the sketches were.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

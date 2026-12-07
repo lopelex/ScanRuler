@@ -164,6 +164,8 @@ describe('a plate with a hole', () => {
     expect(ex).toContain('FeatureExtrusion3(False, False, False, 0, 0, d1, d2,')
     // The plate's own sketch, taken by nothing, is put out of sight.
     expect(stepOf(t.macro, 'Hide the sketches no feature took')).toContain('HideFeature sk1')
+    // A plane is hidden by BlankRefGeom: BlankSketch left them showing.
+    expect(t.macro).toContain('If f.GetTypeName2 = "RefPlane" Then Part.BlankRefGeom Else Part.BlankSketch')
   })
 
   it('moves the profile to where an extrusion starts off its plane', () => {

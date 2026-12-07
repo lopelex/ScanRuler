@@ -1379,7 +1379,11 @@ End Sub`,
 Sub HideFeature(f As Object)
     On Error Resume Next
     Part.ClearSelection2 True
-    If f.Select2(False, 0) Then Part.BlankSketch
+    ' BlankSketch hides a sketch, not a plane: SolidWorks 2025 left every
+    ' plane the macro made showing.
+    If f.Select2(False, 0) Then
+        If f.GetTypeName2 = "RefPlane" Then Part.BlankRefGeom Else Part.BlankSketch
+    End If
     Part.ClearSelection2 True
 End Sub`,
   ],

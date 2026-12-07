@@ -58,6 +58,7 @@ export const SOLIDWORKS_API: Record<string, ApiMember> = {
   ClearSelection2: { on: 'IModelDoc2', args: 'b' },
   AddDimension2: { on: 'IModelDoc2', args: 'ddd' },
   BlankSketch: { on: 'IModelDoc2', args: '' },
+  BlankRefGeom: { on: 'IModelDoc2', args: '' },
   EditRebuild3: { on: 'IModelDoc2', args: '' },
   EditDelete: { on: 'IModelDoc2', args: '' },
   FeatureByPositionReverse: { on: 'IModelDoc2', args: 'i' },
