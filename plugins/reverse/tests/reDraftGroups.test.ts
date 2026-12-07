@@ -77,6 +77,14 @@ describe('a draft at several angles', () => {
     const far = await tried(draft([beside[0]], 80))
     expect(far.status).toBe('failed')
     expect(far.message).toMatch(/meet those picked at a tangent edge and are not picked — face \d+ \(cylinder of 5 mm radius\)/)
+
+    // One wall picked: the export is handed the round and the wall beyond,
+    // which the kernel leaned along, each at the angle picked — SolidWorks
+    // 2025 leaned the wall picked alone.
+    const one = await tried(draft([beside[0]], 5))
+    expect(one.status).toBe('ok')
+    expect(one.picks?.faces).toHaveLength(3)
+    expect(one.picks?.angles).toEqual([5, 5, 5])
     builder.dispose()
   })
 })

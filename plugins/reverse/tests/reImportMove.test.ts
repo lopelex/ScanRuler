@@ -131,7 +131,8 @@ describe('an Import', () => {
     const key = stepFileKey(text)
     builder.addStepFiles([[key, text]])
     const out = build(builder, [{ id: 7, kind: 'import', name: 'Import 1', file: { key, name: 'pcb.step', size: text.length }, visible: true }])
-    expect(out.results).toEqual([{ id: 7, status: 'ok', bodies: [7, islandId(7, 1)] }])
+    // picks are the export's, read on every step: not what this is about.
+    expect(out.results.map(({ picks: _, ...r }) => r)).toEqual([{ id: 7, status: 'ok', bodies: [7, islandId(7, 1)] }])
     expect(out.bodies.map((b) => [b.label, Math.round(b.volume)])).toEqual([
       ['Plate', 200],
       ['Post', 96],
@@ -196,7 +197,7 @@ describe('a Move', () => {
     const builder = new Builder(await kernelPromise)
     const move: Feature = { id: 3, kind: 'moveBody', name: 'Move 1', bodies: [2], pivot: [5, 3, 2], translate: [0, 20, 0], rotate: [0, 0, 0], copy: true, visible: true }
     const out = build(builder, [...box(), move])
-    expect(out.results[1]).toEqual({ id: 3, status: 'ok', bodies: [3] })
+    expect({ ...out.results[1], picks: undefined }).toEqual({ id: 3, status: 'ok', bodies: [3], picks: undefined })
     expect(out.bodies.map((b) => b.id)).toEqual([2, 3])
     expect(boxOf(out.bodies[0].mesh.positions).min[1]).toBeCloseTo(0, 4)
     expect(boxOf(out.bodies[1].mesh.positions).min[1]).toBeCloseTo(20, 4)

@@ -225,6 +225,10 @@ export class Builder {
   /** Where the export for SolidWorks selects what the step playing worked
    *  on — see FeaturePicks; put on its result (playFrom). */
   private stepPicks: FeaturePicks | null = null
+  /** Measured volumes by body, for solidVolume: a body is never changed in
+   *  place, a step that changes one puts a new one in, so an entry holds
+   *  for as long as its body stands. */
+  private readonly volumes = new WeakMap<Body, number>()
   /** The step the kernel trapped on, by its id — the build stops there and
    *  the kernel is not asked anything more (reService.ts). */
   trappedOn: number | null = null
@@ -2264,6 +2268,22 @@ export class Builder {
     return `${tried}; ${bodies.length === 2 ? 'both bodies check' : 'every body checks'} valid alone, so the trouble is where they meet — faces flush on one another or touching along a line: make them overlap, or move one a hair`
   }
 
+  /** Every solid body's volume together, mm³, each body measured once:
+   *  most steps change one body of a few. */
+  private solidVolume(): number {
+    let total = 0
+    for (const b of this.bodies.values()) {
+      if (b.surface) continue
+      let v = this.volumes.get(b)
+      if (v === undefined) {
+        v = this.kernel.volume(b.shape)
+        this.volumes.set(b, v)
+      }
+      total += v
+    }
+    return total
+  }
+
   /** Points the export for SolidWorks selects the step's faces and bodies
    *  by, merged into the step's picks. Only read, never needed by the
    *  build: what the kernel cannot say leaves the pick out, and the export
@@ -2508,6 +2528,22 @@ export class Builder {
           const named = skipped.map((i) => describeFace(picks.refs[i]))
           this.stepWarnings.push(`${skipped.length === 1 ? 'A face' : `${skipped.length} faces`} picked already leaned by ${skipped.length === 1 ? 'its' : 'their'} angle — drafted along with a tangent neighbour before ${skipped.length === 1 ? 'it' : 'them'} — and ${skipped.length === 1 ? 'was' : 'were'} passed over: ${named.join('; ')}.`)
         }
+        // The kernel leans a face's tangent neighbours with it; SolidWorks
+        // 2025, asked to, leaned the one face alone (a back face and the
+        // rounds and sides it runs into: 177 taken off of 624). The faces
+        // leaned besides those picked — no face after it on their surface
+        // — go to the export too, each selected there in its own right.
+        if (skipped.length === 0)
+          this.pick(() => {
+            const after = k.faces(shape)
+            const picked = new Set(picks.hashes)
+            const along = all.filter((f) => !picked.has(f.hash) && !sameSurface(f, after)).map((f) => f.hash)
+            if (along.length === 0) return {}
+            const angles = new Set(picks.angles)
+            if (angles.size > 1) return { why: 'tangent faces lean along with faces picked at different angles, and which angle each takes is not told' }
+            const deg = (picks.angles[0] * 180) / Math.PI
+            return { faces: [...k.pointsInFaces(body.shape, picks.hashes), ...k.pointsInFaces(body.shape, along)], angles: [...picks.hashes, ...along].map(() => deg) }
+          })
         // SolidWorks is told the way a draft leans by which way the volume
         // went; one with faces passed over is not drafted alike there.
         if (skipped.length === 0) this.pick(() => ({ volumeChange: k.volume(shape) - k.volume(body.shape) }))
@@ -3598,6 +3634,7 @@ export class Builder {
           const result = [...into.results].reverse().find((r) => r.id === steps[i].id)
           if (result?.status === 'ok') result.warning = [...new Set(this.stepWarnings)].join(' ')
         }
+        if ([...into.results].reverse().find((r) => r.id === steps[i].id)?.status === 'ok') this.pick(() => ({ volume: this.solidVolume() }))
         if (this.stepPicks) {
           const result = [...into.results].reverse().find((r) => r.id === steps[i].id)
           if (result?.status === 'ok') result.picks = this.stepPicks

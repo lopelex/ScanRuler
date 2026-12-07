@@ -32,6 +32,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
   of lines and arcs. The macro takes the sweep's kind from SolidWorks'
   constant library, which SolidWorks gives its macros, and says so where
   it is missing.
+  A draft whose faces run on tangent into others, such as a wall into the
+  rounds at its corners, now leans those in SolidWorks too, as it does in
+  ScanRuler: SolidWorks leaned the face picked alone. Exported from the
+  development server, the macro's log now gives the part's volume beside
+  ScanRuler's after each feature, and marks where they differ.
 - **Desktop app, a first prototype** (2026-12-05). `npm run desktop` builds
   ScanRuler and opens it in a window of its own (Electron, in `desktop/`),
   with the same code and the same security policy as the website. It is

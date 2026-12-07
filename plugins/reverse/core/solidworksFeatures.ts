@@ -189,6 +189,11 @@ class Writer {
       try {
         const as = this.feature(f, step)
         this.translated.push({ feature: f.name, kind: f.kind, as })
+        // In the debug log, the part's volume beside ScanRuler's after the
+        // same feature: the first that comes out otherwise is the one to
+        // look at, though every step reported it was made.
+        const volume = results?.[f.id]?.picks?.volume
+        if (f.kind !== 'sketch' && volume !== undefined && this.steps.length > mark) this.steps[this.steps.length - 1].lines.push(`DbgVolume ${lit(volume)}`)
       } catch (e) {
         // Anything else a feature throws — a degenerate direction, a region
         // gone missing — is no reason to lose the export: the STEP bodies
@@ -1566,6 +1571,22 @@ Sub HidePlanes()
         Set f = f.GetNextFeature
     Loop
     Dbg "   planes hidden: " & n
+End Sub`,
+  ],
+  [
+    'DbgVolume',
+    `
+Sub DbgVolume(ByVal want As Double)
+    ' Every solid body's volume together against ScanRuler's after the same
+    ' feature, both in cubic millimetres: a step made can still be wrong.
+    Dim v As Double
+    v = VolumeOf(Part)
+    If v < 0 Then
+        Dbg "   volume: nothing to measure, ScanRuler " & Format(want, "0.0")
+    Else
+        v = v * 1000000000
+        Dbg "   volume " & Format(v, "0.0") & ", ScanRuler " & Format(want, "0.0") & IIf(Abs(v - want) > 0.001 * Abs(want) + 0.5, "   <-- DIFFERS by " & Format(v - want, "0.0"), "")
+    End If
 End Sub`,
   ],
   [

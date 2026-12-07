@@ -150,6 +150,16 @@ describe('a plate with a hole', () => {
     expect(t.macro).toContain('Function DbgArr(a As Variant) As String')
   })
 
+  it('logs the part\'s volume beside ScanRuler\'s after each feature when asked to debug', () => {
+    const features = [plate, extrude(2, plate, { kind: 'distance', from: 0, to: 6 }, 'new', [outer.key])]
+    const results = { 2: { id: 2, status: 'ok', picks: { volume: 1234.5 } } } as unknown as Record<number, FeatureResult>
+    const t = translate(features, true, { results, debug: { file: 'part-debug.txt', info: [] } })
+    expect(stepOf(t.macro, 'Extrude 2')).toContain('DbgVolume 1234.5')
+    expect(t.macro).toContain('Sub DbgVolume(ByVal want As Double)')
+    // A user's macro has neither.
+    expect(translate(features, true, { results }).macro).not.toContain('DbgVolume')
+  })
+
   it('draws the picked regions alone when SolidWorks would take others', () => {
     const disc = regions.find((r) => r.holes.length === 0)!
     const t = translate([plate, extrude(2, plate, { kind: 'distance', from: -2, to: 5 }, 'new', [disc.key])])
