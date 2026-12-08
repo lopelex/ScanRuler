@@ -11,3 +11,10 @@ test('an allowed origin given as a URL matches the Origin header', () => {
   assert.equal(originAllowed('https://y.example', ['https://x.example/']), false)
   assert.equal(originAllowed('https://x.example', ['not a url']), false)
 })
+
+test('the desktop app and other custom schemes are matched as Chromium sends them', () => {
+  assert.equal(originAllowed('app://scanruler'), true)
+  assert.equal(originAllowed('app://other'), false)
+  assert.equal(originAllowed('myapp://host', ['myapp://host/']), true)
+  assert.equal(originAllowed('myapp://host', ['myapp:nohost']), false)
+})

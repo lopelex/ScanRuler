@@ -15,9 +15,10 @@ import { EventEmitter } from 'node:events'
 import { WebSocketServer } from 'ws'
 import { decoder, encode } from './framing.js'
 
-/** The hosted app. Loopback pages — a dev server, `--serve` — are allowed
+/** The hosted app, and the desktop app (desktop/main.mjs serves it from
+ *  app://scanruler/). Loopback pages — a dev server, `--serve` — are allowed
  *  on any port; anything else takes `--allow-origin`. */
-const HOSTED_ORIGINS = ['https://scanruler.com', 'https://www.scanruler.com']
+const HOSTED_ORIGINS = ['https://scanruler.com', 'https://www.scanruler.com', 'app://scanruler']
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
@@ -26,8 +27,12 @@ const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
  *  otherwise never match. Null for a value that is not a URL. */
 export function originOf(url) {
   try {
-    const { origin } = new URL(url)
-    return origin === 'null' ? null : origin
+    const parsed = new URL(url)
+    if (parsed.origin !== 'null') return parsed.origin
+    // WHATWG URL gives a scheme it does not know (app:, an Electron app's)
+    // an opaque origin, but Chromium sends scheme://host for a scheme
+    // registered as standard; match that.
+    return parsed.host ? `${parsed.protocol}//${parsed.host}` : null
   } catch {
     return null
   }
