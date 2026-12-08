@@ -1,15 +1,70 @@
 {
   "name": "scanruler-desktop",
   "private": true,
-  "description": "ScanRuler's built web app in an Electron window",
+  "description": "Measure 3D scans against CAD: ScanRuler as a desktop app, with the agent server built in",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "main.mjs",
+  "desktopName": "scanruler.desktop",
   "scripts": {
     "start": "electron .",
-    "e2e": "node e2e-desktop.mjs"
+    "e2e": "node e2e-desktop.mjs",
+    "dist": "node dist.mjs"
+  },
+  "homepage": "https://scanruler.com/",
+  "author": {
+    "name": "Stefan Hermann (CNC Kitchen)",
+    "email": "stefan@cnckitchen.com"
+  },
+  "dependencies": {
+    "scanruler-mcp": "file:../mcp"
   },
   "devDependencies": {
     "electron": "45.5.0"
+  },
+  "build": {
+    "appId": "com.scanruler.desktop",
+    "productName": "ScanRuler",
+    "executableName": "scanruler",
+    "files": [
+      "main.mjs",
+      "headers.mjs",
+      "package.json",
+      "build/icon.png",
+      "!node_modules/scanruler-mcp/{Dockerfile,.dockerignore}"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist",
+        "to": "dist"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Graphics",
+      "syncDesktopName": true
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.graphics-design"
+    }
   }
 }

@@ -223,6 +223,23 @@ serves a built ScanRuler (`npm run build` in a clone) at
 for working offline, and for your own build. A page from there needs
 no browser permission, and `--pair` then gives a link to it.
 
+### The desktop app
+
+The ScanRuler desktop app (`desktop/` in the repository) has this server
+built in: it holds the port, its window connects by itself, and an agent
+reaches it at `http://127.0.0.1:7317/mcp` with the header
+`Authorization: Bearer <token>` — for Claude Code,
+
+```bash
+claude mcp add --transport http scanruler http://127.0.0.1:7317/mcp --header "Authorization: Bearer <token>"
+```
+
+— or on stdio through the app's own binary, `<app> --mcp`, which starts the
+app when `scanruler_open` is called and it is not running. `<app> --mcp --pair`
+prints the token and both setups. A copy started with `npx` besides works as
+with a tab: whichever holds the port, the other sends its calls through it.
+`scanruler_status` says `host: "desktop"` for the app's own server.
+
 ### Without a browser (headless)
 
 ```bash

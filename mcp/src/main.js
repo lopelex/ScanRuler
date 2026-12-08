@@ -9,7 +9,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { format, parseArgs } from 'node:util'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { openInBrowser } from './browser.js'
+import { agentSetup } from './app.js'
+import { appLaunch, openApp, openInBrowser } from './browser.js'
 import { configDir, DEFAULT_PORT, loadConfig, loadFolders, loadLastProject, loadRemembered, portStateDir, saveFolders, saveLastProject, saveRemembered } from './config.js'
 import { CHECKOUT_ENGINE, EngineLink, loadEngine } from './engine.js'
 import { originAllowed, originOf } from './link.js'
@@ -161,9 +162,24 @@ export async function main(argv = process.argv.slice(2)) {
   const token = process.env.SCANRULER_MCP_TOKEN || config.token
   const app = values.app ?? (values.serve ? `http://127.0.0.1:${port}/` : HOSTED_APP)
   const pairing = `${app.replace(/#.*$/, '')}#agent=${port}:${token}`
-  const connectHelp = () =>
-    `Open ScanRuler — ${app} — in Chrome, Edge or Firefox and either open this pairing link once: ${pairing} — or in ScanRuler go to Settings → Agents, switch on "Local agent connection", and enter port ${port} and token ${token}. The first time, ScanRuler warns that what the agent reads goes to the agent and its model, and connects only once the warning is accepted.`
+  // Run by the desktop app's --mcp: the app is what to open, and pairs itself.
+  const launch = appLaunch()
+  const connectHelp = () => launch
+    ? 'Start the ScanRuler desktop app (scanruler_open starts it): its window connects by itself. The first time, ScanRuler warns that what the agent reads goes to the agent and its model, and connects only once the warning is accepted.'
+    : `Open ScanRuler — ${app} — in Chrome, Edge or Firefox and either open this pairing link once: ${pairing} — or in ScanRuler go to Settings → Agents, switch on "Local agent connection", and enter port ${port} and token ${token}. The first time, ScanRuler warns that what the agent reads goes to the agent and its model, and connects only once the warning is accepted.`
   if (values.pair) {
+    if (launch) {
+      // The desktop app pairs its own window; what is left to set up is the agent.
+      const setup = agentSetup({ port, token })
+      const stdio = { command: launch.command, args: [...launch.args, '--mcp'] }
+      process.stdout.write(
+        `Port:  ${port}\nToken: ${token}\n\n` +
+          `Over HTTP, while the app runs:\n  ${setup.url}\n  header ${setup.header}\n  Claude Code: ${setup.claudeCode}\n\n` +
+          `On stdio, starting the app when asked to:\n  ${JSON.stringify({ mcpServers: { scanruler: stdio } }, null, 2).replace(/\n/g, '\n  ')}\n` +
+          `  Claude Code: claude mcp add scanruler -- ${[stdio.command, ...stdio.args].map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ')}\n`,
+      )
+      return
+    }
     process.stdout.write(`Port:  ${port}\nToken: ${token}\nLink:  ${pairing}\n`)
     return
   }
@@ -208,7 +224,7 @@ export async function main(argv = process.argv.slice(2)) {
     remembered: { load: () => loadRemembered(), save: (commands) => saveRemembered(commands) },
     // Per port: another port is another tab, another part (portStateDir).
     folderStore: { load: () => loadFolders(stateDir), save: (folders) => saveFolders(folders, stateDir), loadProject: () => loadLastProject(stateDir), saveProject: (project) => saveLastProject(project, stateDir) },
-    openPage: () => openInBrowser(pairing),
+    openPage: () => (launch ? openApp(launch) : openInBrowser(pairing)),
     tools,
     log,
     trace,

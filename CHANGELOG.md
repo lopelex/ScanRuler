@@ -7,6 +7,18 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **The desktop app with everything in it** (2026-12-08). The agent server
+  is now part of the desktop app: the app holds its port, its window connects
+  by itself, with no port and token to type in, and an agent reaches it over
+  HTTP at `http://127.0.0.1:7317/mcp` with the pairing token, or on stdio
+  through the app itself (`--mcp`), which starts the app when the agent asks
+  for it. `--mcp --pair` prints the setup for the agent. The app can be
+  packaged for Linux (AppImage, `.deb`), Windows and macOS with
+  `npm run desktop:dist`, and has the ScanRuler mark as its icon.
+- **The agent server lets the desktop app connect** (2026-12-08).
+  `scanruler-mcp` turned the desktop window away, as a page from an origin it
+  did not know (`app://scanruler`), and `--allow-origin` could not name it
+  (nor any other scheme of an app's own) either. It now lets the app in.
 - **Export for SolidWorks, after a first run in SolidWorks** (2026-12-07).
   The macro from Reverse engineer drew no sketch in SolidWorks 2025: every
   point came out at the origin, so no line was drawn and nothing built on
