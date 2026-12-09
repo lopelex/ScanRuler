@@ -812,8 +812,10 @@ export function createReverseSession({
         return inFile.length > 0 ? inFile.reduce((sum, b) => sum + b.volume, 0) : null
       })(),
       title: `ScanRuler - ${stem}, the Reverse engineer feature tree`,
-      // The dev server's export logs what the macro does in SolidWorks.
-      ...(import.meta.env.DEV ? { debug: { file: `${stem}-debug.txt`, info: [`ScanRuler dev export of ${stem}, ${new Date().toISOString()}`, `upY ${upY}, bodies ${bodyIds.join(' ')}`] } } : {}),
+      // Every export logs what the macro does in SolidWorks, not only the
+      // dev server's: the log is what a user sends back when a step fails
+      // in their SolidWorks, which no build here can run.
+      debug: { file: `${stem}-debug.txt`, info: [`ScanRuler ${__APP_VERSION__} export of ${stem}, ${new Date().toISOString()}`, `upY ${upY}, bodies ${bodyIds.join(' ')}`] },
     })
     // Each freeform surface the macro inserts where it stands, in a file of
     // its own, turned as the bodies are.

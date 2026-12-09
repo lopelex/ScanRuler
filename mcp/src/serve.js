@@ -44,8 +44,10 @@ export const HELLO_PATH = '/scanruler-mcp'
 /** An HTTP server for the port: the hello the page fetches, answered to the
  *  origins `allowOrigin` lets in; the built app under `serve`, if given — any
  *  path that is not a file is the app, as the hosted site answers — and a
- *  line saying what this is, otherwise. */
-export function httpServer({ serve, allowOrigin = () => false, version = '' }) {
+ *  line saying what this is, otherwise. `handle`, when given, is asked
+ *  first and answers the requests it takes (true) — the MCP endpoint of the
+ *  desktop app (http.js). */
+export function httpServer({ serve, allowOrigin = () => false, version = '', handle = null }) {
   const root = serve ? resolve(serve) : null
   // A request this cannot answer gets a 500, not an unhandled rejection —
   // which would end the process, and the agent's tools with it.
@@ -57,6 +59,7 @@ export function httpServer({ serve, allowOrigin = () => false, version = '' }) {
   )
 
   async function answer(req, res) {
+    if (handle && (await handle(req, res))) return
     const origin = req.headers.origin
     if ((req.url ?? '').split('?')[0] === HELLO_PATH) {
       const cors = origin && allowOrigin(origin)

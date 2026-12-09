@@ -87,6 +87,13 @@ describe('Export for SolidWorks', () => {
     // SolidWorks as its API says.
     expect(lintSwb(new TextDecoder('windows-1252').decode(files[names.find((n) => n.endsWith('-features.swb'))!]))).toEqual([])
     expect(names.some((n) => n.endsWith('-solidworks.txt'))).toBe(true)
+    // Every export, not only the dev server's, writes its log beside the
+    // macro, and the report says so.
+    expect(macro).toMatch(/dbgPath = Left\(dbgPath, InStrRev\(dbgPath, "\\"\)\) & "[^"]+-debug\.txt"/)
+    // The log's path joins the message only after the all-built test, so a clean run still says so.
+    expect(macro.indexOf('"Debug log: "')).toBeGreaterThan(macro.indexOf('If failed = "" Then'))
+    const report = strFromU8(files[names.find((n) => n.endsWith('-solidworks.txt'))!], true)
+    expect(report).toMatch(/writes what it does to \S+-debug\.txt beside it/)
 
     // ScanRuler's box x ±20, y ±10, z 0 to 10 stands in SolidWorks as x
     // ±20, y 0 to 10, z ±10.

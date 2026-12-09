@@ -11,12 +11,21 @@
 //   npm run desktop                           build, then open the window
 //   SCANRULER_URL=http://localhost:5173/ npm --prefix desktop start
 //                                             the dev server instead of dist/
+//   <app> --mcp [options]                     scanruler-mcp on stdio, for an agent
+//
+// The agent server is part of the app: the main process holds its port, the
+// window is paired with it as it opens, and agents reach it over HTTP at /mcp
+// or on stdio through `--mcp` (scanruler-mcp's app.js and main.js).
 import { app, BrowserWindow, dialog, protocol, shell } from 'electron'
+import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contentType, headersFor, ISOLATION, parseHeaders } from './headers.mjs'
+
+const require = createRequire(import.meta.url)
 
 const SCHEME = 'app'
 const HOST = 'scanruler'
@@ -121,12 +130,17 @@ function openOutside(url) {
   }
 }
 
+/** The app's icon (make-icon.mjs): the window's on Linux, where nothing else
+ *  gives it one; Windows and macOS take theirs from the packaged app. */
+const ICON = fileURLToPath(new URL('build/icon.png', import.meta.url))
+
 function openWindow() {
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
     backgroundColor: '#1b1d21',
     title: 'ScanRuler',
+    icon: ICON,
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
@@ -159,11 +173,71 @@ function openWindow() {
     })
     if (choice === 0) event.preventDefault()
   })
-  void win.loadURL(DEV_URL ?? `${ORIGIN}/`)
+  // Paired as it opens: the hash switches the page's agent connection on
+  // with this port and token (src/commands/agentLink.ts), once the person
+  // has accepted the warning about what an agent reads.
+  const home = new URL(DEV_URL ?? `${ORIGIN}/`)
+  if (agent) home.hash = `agent=${agent.port}:${agent.token}`
+  void win.loadURL(home.href)
   return win
 }
 
-if (!app.requestSingleInstanceLock()) {
+/** The agent server in this process, once started. */
+let agent = null
+
+async function startAgentServer() {
+  try {
+    const { startAppServer } = await import('scanruler-mcp/src/app.js')
+    agent = startAppServer({
+      outDir: app.getPath('documents'),
+      showWindow: async () => {
+        const [win] = BrowserWindow.getAllWindows()
+        if (!win) openWindow()
+        else {
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+        }
+        return true
+      },
+      log: (line) => process.stderr.write(`[scanruler-mcp] ${line}\n`),
+    })
+  } catch (e) {
+    // The app stands without it: measuring needs no agent.
+    process.stderr.write(`[scanruler-mcp] The agent server did not start: ${e instanceof Error ? e.message : e}\n`)
+  }
+}
+
+/** `--mcp`: scanruler-mcp on stdio for an agent, run as Node by this very
+ *  binary (ELECTRON_RUN_AS_NODE), with no window. It finds the port held by
+ *  the running app and sends its calls through it; with no app running,
+ *  scanruler_open starts it (SCANRULER_APP_LAUNCH). This process stays as
+ *  long as the server does: the agent watches the process it started. */
+function runMcp(switches, args) {
+  app.dock?.hide()
+  const bin = require.resolve('scanruler-mcp/bin/scanruler-mcp.js')
+  // The app as this was started — its switches (--no-sandbox ...) too.
+  // An AppImage runs from a mount that goes with the process that made it:
+  // the app is started from the image itself (APPIMAGE), not from in there.
+  const exe = (app.isPackaged && process.env.APPIMAGE) || process.execPath
+  const launch = [exe, ...(app.isPackaged ? [] : [fileURLToPath(new URL('.', import.meta.url))]), ...switches]
+  const child = spawn(process.execPath, [bin, ...args], {
+    stdio: 'inherit',
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', SCANRULER_MCP_NO_UPDATE: '1', SCANRULER_APP_LAUNCH: JSON.stringify(launch) },
+  })
+  child.once('exit', (code) => app.exit(code ?? 0))
+  child.once('error', (e) => {
+    process.stderr.write(`[scanruler-mcp] ${e.message}\n`)
+    app.exit(1)
+  })
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
+}
+
+const MCP_AT = process.argv.indexOf('--mcp')
+if (MCP_AT >= 0) {
+  app.disableHardwareAcceleration()
+  runMcp(process.argv.slice(app.isPackaged ? 1 : 2, MCP_AT), process.argv.slice(MCP_AT + 1))
+} else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', () => {
@@ -173,8 +247,9 @@ if (!app.requestSingleInstanceLock()) {
       win.focus()
     }
   })
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     if (!DEV_URL && !serve()) return
+    await startAgentServer()
     openWindow()
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) openWindow()
@@ -182,5 +257,8 @@ if (!app.requestSingleInstanceLock()) {
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
+  })
+  app.on('will-quit', () => {
+    void agent?.close()
   })
 }

@@ -40,3 +40,38 @@ export function openInBrowser(url, platform = process.platform) {
     })
   })
 }
+
+/** The desktop app to start in place of a browser tab: SCANRULER_APP_LAUNCH,
+ *  the program and its arguments as a JSON array, which the app's `--mcp`
+ *  sets for the copy it runs. Null when not set or not such an array. */
+export function appLaunch(env = process.env) {
+  try {
+    const launch = JSON.parse(env.SCANRULER_APP_LAUNCH ?? '')
+    if (!Array.isArray(launch) || launch.length === 0 || !launch.every((a) => typeof a === 'string')) return null
+    return { command: launch[0], args: launch.slice(1) }
+  } catch {
+    return null
+  }
+}
+
+/** Start the desktop app, on its own: true once it has started. Its window
+ *  pairs itself; a second start of a running app only brings it forward. */
+export function openApp({ command, args }, env = process.env) {
+  // This copy runs as Node inside the app's own binary; the app it starts
+  // must not.
+  const { ELECTRON_RUN_AS_NODE: _, SCANRULER_APP_LAUNCH: __, ...rest } = env
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn(command, args, { stdio: 'ignore', detached: true, windowsHide: false, env: rest })
+    } catch {
+      resolve(false)
+      return
+    }
+    child.once('error', () => resolve(false))
+    child.once('spawn', () => {
+      child.unref()
+      resolve(true)
+    })
+  })
+}

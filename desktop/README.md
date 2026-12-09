@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # ScanRuler desktop (prototype)
 
-The built web app (`dist/`) in an Electron window. Nothing in `src/` or
-`plugins/` knows about it: the page is the same code as the website, run
+The built web app (`dist/`) in an Electron window, with the agent server
+(`scanruler-mcp`, from `mcp/`) built into its main process. Nothing in `src/`
+or `plugins/` knows about it: the page is the same code as the website, run
 sandboxed with no Node in it.
 
 ```bash
+npm --prefix mcp install       # the agent server the app takes in
 npm --prefix desktop install   # Electron itself is fetched on the first start
 npm run desktop                # build dist/, then open the window
-SCANRULER_URL=http://localhost:5173/ npm --prefix desktop start   # against npm run dev
+SCANRULER_URL=http://localhost:5173/ npm --prefix desktop start   # against npm run dev, hot reload included
+npm run desktop:dist           # build dist/, then package the app for this platform
 ```
 
 ## How it serves the app
@@ -42,10 +45,47 @@ In a container where Chromium's sandbox cannot start (the SUID helper in
 `node_modules/electron/dist/chrome-sandbox` is not root-owned), add
 `ELECTRON_EXTRA_ARGS=--no-sandbox` for the check only.
 
+## The agent server in the app
+
+The main process holds the agent port (7317, or `SCANRULER_MCP_PORT`) with
+`scanruler-mcp`'s `src/app.js`, and opens the window with the pairing link in
+its address, so the window connects by itself (the first time, once the
+warning about what an agent reads is accepted). The token is the one every
+copy of the server on this computer shares (`scanruler-mcp`'s config folder,
+or `SCANRULER_MCP_TOKEN`). An agent reaches the app two ways:
+
+- **Over HTTP**, while the app runs: `http://127.0.0.1:7317/mcp`, with the
+  header `Authorization: Bearer <token>`. A request from a web page (one with
+  an `Origin` header) is turned away.
+- **On stdio**, with the app's own binary: `<app> --mcp` runs the server as
+  Node (`ELECTRON_RUN_AS_NODE`) with no window. With the app running it sends
+  its calls through the app; without, `scanruler_open` starts the app. Options
+  after `--mcp` are the server's (`--tools compact`, …).
+
+`<app> --mcp --pair` prints the port, the token and both setups, for Claude
+Code as a command. With `npm --prefix desktop start`, `<app>` is
+`desktop/node_modules/.bin/electron desktop`.
+
+An AppImage run with `APPIMAGE_EXTRACT_AND_RUN=1` (where there is no FUSE)
+lists what it extracts on stdout, which is the stdio channel: use the HTTP
+endpoint there, or the `.deb`.
+
+## Packaging
+
+`desktop/dist.mjs` runs electron-builder (through npx, at a fixed version: a
+build tool that ships nothing, some of whose dependencies carry licenses
+outside the project's list) with the app's version from the root
+`package.json`. Out of it, in `desktop/release/`: an AppImage and a `.deb` on
+Linux, an NSIS installer on Windows, a `.dmg` on macOS — each built on its own
+platform (`-- --linux`, `--win`, `--mac` to choose). `dist/` goes in beside
+the app as `resources/dist`, the agent server inside it with its
+dependencies.
+
+The icon, `build/icon.png`, is the site's mark rendered at 1024 px by
+`make-icon.mjs`; electron-builder makes the `.ico` and `.icns` from it. Run it
+again when the mark changes.
+
 ## Not done yet
 
-- Packaging, signing and updates (`electron-builder` or Electron Forge, a
-  further dependency to agree on first).
-- The agent link: `scanruler-mcp` accepts pages by origin, and `app://`
-  is not one it knows (`mcp/src/link.js`).
+- Signing (Windows, macOS notarisation) and updates.
 - Opening a file from the command line or a file association.

@@ -105,6 +105,9 @@ export interface SolidWorksTranslation {
   /** The freeform surfaces the macro inserts where they stand in the tree,
    *  each from a STEP file of its own written beside it: the body by id. */
   standIns: SolidWorksStandIn[]
+  /** The log the macro writes beside itself as it runs; null when it
+   *  writes none. */
+  debugFile: string | null
 }
 
 export interface SolidWorksStandIn {
@@ -236,6 +239,7 @@ class Writer {
       fallbackAt,
       macroSteps: this.macro.stepCount,
       standIns: this.standIns,
+      debugFile: this.input.debug?.file ?? null,
     }
   }
 
@@ -1578,7 +1582,7 @@ export function solidWorksStandInName(stepName: string, n: number): string {
 /** The ZIP an export for SolidWorks is: the bodies' STEP, the macro and a
  *  short report of what came over, under one stem — the macro opens the
  *  STEP from beside itself where it stops translating. */
-export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorksTranslation, 'macro' | 'translated' | 'untranslated' | 'fallbackAt'>, standIns: Readonly<Record<string, string>> = {}): Uint8Array {
+export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorksTranslation, 'macro' | 'translated' | 'untranslated' | 'fallbackAt'> & Partial<Pick<SolidWorksTranslation, 'debugFile'>>, standIns: Readonly<Record<string, string>> = {}): Uint8Array {
   const n = solidWorksNames(stem)
   return zipSync({
     ...Object.fromEntries(Object.entries(standIns).map(([file, text]) => [file, strToU8(text)])),
@@ -1589,11 +1593,12 @@ export function solidWorksZip(stem: string, stepText: string, t: Pick<SolidWorks
 }
 
 /** What came over and what did not, as the text file beside the macro. */
-export function solidWorksReport(t: Pick<SolidWorksTranslation, 'translated' | 'untranslated' | 'fallbackAt'>, stepName: string, macroName: string): string {
+export function solidWorksReport(t: Pick<SolidWorksTranslation, 'translated' | 'untranslated' | 'fallbackAt'> & Partial<Pick<SolidWorksTranslation, 'debugFile'>>, stepName: string, macroName: string): string {
   const out = [
     'ScanRuler - export for SolidWorks',
     '',
     `Open a new part in SolidWorks and run ${macroName} with Tools > Macro > Run. Keep ${stepName} beside it.`,
+    ...(t.debugFile ? [`It writes what it does to ${t.debugFile} beside it: send that file along when a step does not build.`] : []),
     '',
     `Translated into SolidWorks features (${t.translated.length}):`,
     ...t.translated.map((r) => `- ${r.feature} (${r.kind}): ${r.as}`),

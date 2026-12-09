@@ -15,3 +15,6 @@ dist/
 
 # The app built for Node, headless (npm run build:engine)
 /dist-engine/
+
+# The desktop app packaged (npm --prefix desktop run dist)
+/desktop/release/
