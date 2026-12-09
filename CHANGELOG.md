@@ -7,6 +7,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Export for SolidWorks always writes its log** (2026-12-08). The macro
+  now writes `<name>-debug.txt` beside itself in every export, not only in
+  one from the development server: SolidWorks' version and language, each
+  step and the error it stopped on. The text file in the ZIP says to send it
+  along when a step does not build.
 - **The desktop app with everything in it** (2026-12-08). The agent server
   is now part of the desktop app: the app holds its port, its window connects
   by itself, with no port and token to type in, and an agent reaches it over
