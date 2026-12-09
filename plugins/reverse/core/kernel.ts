@@ -368,7 +368,12 @@ export class ReKernel {
     return new ReKernel(kernel, 'OCCT 8.0.2 via occt-wasm 5.18.6')
   }
 
-  private wire(loop: readonly LoopPiece[]): Shape {
+  /** `strict` refuses a wire the kernel built short of its pieces. Only a
+   *  sheet asks for it: its chains are run end to end beforehand
+   *  (sketchChains) and name their pieces, while a profile's region loops
+   *  carry no entity and saved projects have built with the kernel leaving
+   *  out a sliver edge of one, which would now fail with every step after. */
+  private wire(loop: readonly LoopPiece[], strict = false): Shape {
     if (loop.length === 0) throw new KernelError('A profile loop has no edges.')
     const edges = loop.map((piece) => {
       switch (piece.kind) {
@@ -393,7 +398,7 @@ export class ReKernel {
     // The kernel builds a wire edge by edge in the order given and leaves
     // out, unsaid, an edge that does not meet the run so far: refused here,
     // not built short of it.
-    const got = this.occt.subShapeCount(wire, 'edge')
+    const got = strict ? this.occt.subShapeCount(wire, 'edge') : loop.length
     if (got < loop.length) {
       this.occt.release(wire)
       const named = loop.map((p) => p.entity).filter((id): id is number => id !== undefined)
@@ -572,11 +577,15 @@ export class ReKernel {
       const shells: number[] = []
       try {
         for (const chain of chains) {
-          const wire = this.wire(chain)
-          const moved = this.occt.translate(wire, start[0], start[1], start[2])
-          this.occt.release(wire)
-          shells.push(this.occt.extrude(moved, sweep[0], sweep[1], sweep[2]))
-          this.occt.release(moved)
+          const wire = this.wire(chain, true)
+          let moved: number | undefined
+          try {
+            moved = this.occt.translate(wire, start[0], start[1], start[2])
+            shells.push(this.occt.extrude(moved, sweep[0], sweep[1], sweep[2]))
+          } finally {
+            this.occt.release(wire)
+            if (moved !== undefined) this.occt.release(moved)
+          }
         }
       } catch (e) {
         for (const s of shells) this.occt.release(s)
@@ -1450,11 +1459,18 @@ export class ReKernel {
    *  face's hash — the surface's own normal there, which way the face looks
    *  aside: a patch held tangent to the face reads a line, not a side. */
   faceNormals(shape: Shape, faceHash: number, points: readonly Vec3[]): Vec3[] {
+    return this.faceNormalsRead(shape, faceHash, points).map((n) => n ?? ([0, 0, 1] as Vec3))
+  }
+
+  /** faceNormals, with null where the surface gives no normal (a pole, a
+   *  degenerate patch) instead of a stand-in: for a test that compares
+   *  normals, where the stand-in reads as an angle. */
+  faceNormalsRead(shape: Shape, faceHash: number, points: readonly Vec3[]): (Vec3 | null)[] {
     return run('Reading the face', () =>
       withSubShapes(this.occt, shape, 'face', [faceHash], ([f]) =>
         points.map((p) => {
           const { u, v } = this.occt.uvFromPoint(f, xyz(p))
-          return normalize(vec(this.occt.surfaceNormal(f, u, v))) ?? ([0, 0, 1] as Vec3)
+          return normalize(vec(this.occt.surfaceNormal(f, u, v)))
         }),
       ),
     )

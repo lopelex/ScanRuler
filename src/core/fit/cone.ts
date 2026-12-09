@@ -187,8 +187,59 @@ export function fitConeOnAxis(
       if (heights === 2) hi = sorted[i]
     }
   }
-  const cols = heights >= 3 ? 5 : heights === 2 ? 4 : 3
+  const solved = solveOnAxis(pu, pv, pt, heights >= 3 ? 5 : heights === 2 ? 4 : 3, lo, hi)
+  if (!solved) return null
+  let { cu, cv, r, tan } = solved
+  // The taper is read from how the radius changes with height, so the
+  // heights have to stand clear of the noise in the radius: a scanned band
+  // a noise-width tall counts as many heights, and the t and t² columns
+  // then fit the noise and give any taper at all. The old fit refused a
+  // taper only for a flat ring; a spread under twice the scatter about the
+  // fitted cone is now taken as straight too, and refinement decides.
+  if (tan !== 0) {
+    let st = 0
+    let stt = 0
+    let sres = 0
+    for (let i = 0; i < n; i++) {
+      st += pt[i]
+      stt += pt[i] * pt[i]
+      const res = Math.hypot(pu[i] - cu, pv[i] - cv) - (r + tan * pt[i])
+      sres += res * res
+    }
+    const spread = Math.sqrt(Math.max(stt / n - (st / n) ** 2, 0))
+    if (!(spread > 2 * Math.sqrt(sres / n))) {
+      const straight = solveOnAxis(pu, pv, pt, 3, lo, hi)
+      if (!straight) return null
+      ;({ cu, cv, r, tan } = straight)
+    }
+  }
+  r *= scale
+  if (!Number.isFinite(r) || !(r > 0) || !Number.isFinite(tan)) return null
 
+  return canonical({
+    px: mx + scale * (cu * u[0] + cv * v[0]),
+    py: my + scale * (cu * u[1] + cv * v[1]),
+    pz: mz + scale * (cu * u[2] + cv * v[2]),
+    ax: d[0],
+    ay: d[1],
+    az: d[2],
+    r,
+    phi: Math.atan(tan),
+  })
+}
+
+/** The linear solve of fitConeOnAxis in its scaled coordinates: five
+ *  columns for three heights or more, four for two, three (no taper) for
+ *  one. */
+function solveOnAxis(
+  pu: Float64Array,
+  pv: Float64Array,
+  pt: Float64Array,
+  cols: number,
+  lo: number,
+  hi: number,
+): { cu: number; cv: number; r: number; tan: number } | null {
+  const n = pt.length
   const ata = new Float64Array(cols * cols)
   const atb = new Float64Array(cols)
   const row = new Float64Array(5)
@@ -209,14 +260,13 @@ export function fitConeOnAxis(
   const cu = sol[0]
   const cv = sol[1]
   const c2 = cu * cu + cv * cv
-  let r: number
-  let tan: number
   if (cols === 5) {
     const r2 = sol[2] + c2
     if (!(r2 > 0)) return null
-    r = Math.sqrt(r2)
-    tan = sol[3] / (2 * r)
-  } else if (cols === 4) {
+    const r = Math.sqrt(r2)
+    return { cu, cv, r, tan: sol[3] / (2 * r) }
+  }
+  if (cols === 4) {
     // The two heights as their points' means, the radius at each, and the
     // line through them.
     const mid = (lo + hi) / 2
@@ -235,27 +285,12 @@ export function fitConeOnAxis(
     const ra2 = sol[2] + c2 + sol[3] * ta
     const rb2 = sol[2] + c2 + sol[3] * tb
     if (!(ra2 > 0) || !(rb2 > 0)) return null
-    tan = (Math.sqrt(rb2) - Math.sqrt(ra2)) / (tb - ta)
-    r = Math.sqrt(ra2) - tan * ta
-  } else {
-    const r2 = sol[2] + c2
-    if (!(r2 > 0)) return null
-    r = Math.sqrt(r2)
-    tan = 0
+    const tan = (Math.sqrt(rb2) - Math.sqrt(ra2)) / (tb - ta)
+    return { cu, cv, r: Math.sqrt(ra2) - tan * ta, tan }
   }
-  r *= scale
-  if (!Number.isFinite(r) || !(r > 0) || !Number.isFinite(tan)) return null
-
-  return canonical({
-    px: mx + scale * (cu * u[0] + cv * v[0]),
-    py: my + scale * (cu * u[1] + cv * v[1]),
-    pz: mz + scale * (cu * u[2] + cv * v[2]),
-    ax: d[0],
-    ay: d[1],
-    az: d[2],
-    r,
-    phi: Math.atan(tan),
-  })
+  const r2 = sol[2] + c2
+  if (!(r2 > 0)) return null
+  return { cu, cv, r: Math.sqrt(r2), tan: 0 }
 }
 
 /** Geometric (orthogonal-distance) refinement of all six cone degrees of

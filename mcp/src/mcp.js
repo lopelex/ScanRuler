@@ -989,9 +989,13 @@ export function createMcpServer({
     }
     return folders
   }
-  const rememberFolder = (file) => {
+  /** `behind`: the folder is kept as one to write into, behind the first,
+   *  which stays the base of relative paths (pathBase) — a project saved
+   *  elsewhere must not move where the agent's relative paths resolve. */
+  const rememberFolder = (file, { behind = false } = {}) => {
     const folder = dirname(file)
-    folders = [folder, ...knownFolders().filter((f) => f !== folder)].slice(0, FOLDERS_KEPT)
+    const rest = knownFolders().filter((f) => f !== folder)
+    folders = (behind && rest.length > 0 ? [rest[0], folder, ...rest.slice(1)] : [folder, ...rest]).slice(0, FOLDERS_KEPT)
     try {
       folderStore?.save(folders)
     } catch {
@@ -1515,10 +1519,11 @@ export function createMcpServer({
       const saved = command.returnsImage && batched ? await batchedPicture(result, args, { cwd: base, outDir, folder: args?.path ? null : await workFolderNow() }) : await saveFileResult(result, args, { cwd: base, outDir })
       // A project saved to a file: the one a reloaded page is pointed to,
       // and its folder one scanruler_write writes into, as saveTo's is — a
-      // report beside the project and its STEP (33_underRider).
+      // report beside the project and its STEP (33_underRider). Kept behind
+      // the folder relative paths are taken from, which stays the scan's.
       if (saved?.file?.path) {
         rememberProject(saved.file.path)
-        if (extname(String(saved.file.path)).toLowerCase() === '.scanruler') rememberFolder(saved.file.path)
+        if (extname(String(saved.file.path)).toLowerCase() === '.scanruler') rememberFolder(saved.file.path, { behind: true })
       }
       if (saved?.holds && saved?.file?.path) {
         const lost = lostSinceLastSave(saved)
