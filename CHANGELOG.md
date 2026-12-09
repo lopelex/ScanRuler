@@ -7,6 +7,17 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Fixes after 0.13.0** (2026-12-09). A cone fitted on a scanned band no
+  taller than its noise is seeded straight again, not with the taper the
+  noise gives it. Only a sheet now refuses a sketch whose pieces the kernel
+  left out of its wire; an extrusion, revolve or loft of a region builds as
+  before 0.13.0, so a saved project that did then still does. The shell
+  diagnosis says two faces meet at a kink only when it shows along the
+  edge, not from a normal a freeform face reads a hair off or one it has
+  none for, and reading the body's suspects now counts against its time
+  budget. A sheet that fails to sweep no longer leaks its wire. A project
+  saved by the agent into another folder no longer moves where its
+  relative paths are taken from.
 - **Export for SolidWorks always writes its log** (2026-12-08). The macro
   now writes `<name>-debug.txt` beside itself in every export, not only in
   one from the development server: SolidWorks' version and language, each

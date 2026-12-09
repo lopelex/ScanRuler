@@ -415,7 +415,10 @@ test('a project saved into a folder is one scanruler_write writes a report into,
   const before = await call('scanruler_write', { path: join(saved, 'early.md'), text: 'x' })
   assert.equal(before.error, true, before.text)
   assert.equal((await call('project_save', { path: join(saved, 'UnderRider_CAD.scanruler') })).error, false)
-  assert.equal((await call('scanruler_status')).json.folders[0], saved)
+  const folders = (await call('scanruler_status')).json.folders
+  assert.ok(folders.includes(saved), folders.join(', '))
+  // Relative paths are still taken from the scan's folder, not the save's.
+  assert.equal(folders[0], join(part, 'scan'))
   const written = await call('scanruler_write', { path: join(saved, 'report.md'), text: '# Report\n' })
   assert.equal(written.error, false, written.text)
   assert.equal(await readFile(join(saved, 'report.md'), 'utf8'), '# Report\n')

@@ -210,3 +210,21 @@ describe('fitConeOnAxis on a CAD export', () => {
     expect(fit.sigma).toBeLessThan(1e-5)
   })
 })
+
+describe('fitConeOnAxis on a scanned band', () => {
+  it('takes a band no taller than its noise as straight, not as any taper', () => {
+    // A ring of a scan a noise-width tall counts as many heights; its taper
+    // is the noise's, and a seed far off a cylinder sends refinement astray.
+    const pts = sampleCone(5_000, POINT, AXIS, R, 0, 0.04, 0.02, 47)
+    const fit = fitConeOnAxis(pts, allIndices(5_000), AXIS)!
+    expect(fit).toBeTruthy()
+    expect(fit.phi).toBe(0)
+    expect(Math.abs(radiusAt(fit) - R)).toBeLessThan(0.05)
+  })
+
+  it('keeps the taper of a narrow chamfer that stands clear of its noise', () => {
+    const pts = sampleCone(5_000, POINT, AXIS, R, PHI, 1, 0.02, 48)
+    const fit = fitConeOnAxis(pts, allIndices(5_000), AXIS)!
+    expect(Math.abs(fit.phi - PHI)).toBeLessThan((3 * Math.PI) / 180)
+  })
+})

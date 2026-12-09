@@ -46,32 +46,64 @@ export interface Suspect {
  * off the faces' own surfaces at its middle; edges under SUSPECT_SHARE of
  * the wall; faces whose width (twice their area over the length round
  * them) is under that share. The kinks first, then the shortest edges and
- * the narrowest faces.
+ * the narrowest faces. Past `deadline` (performance.now() time) no more
+ * normals or face areas are read.
  */
-export function offsetSuspects(kernel: ReKernel, shape: Shape, edges: readonly RawEdge[], wall: number): Suspect[] {
+export function offsetSuspects(kernel: ReKernel, shape: Shape, edges: readonly RawEdge[], wall: number, deadline = Infinity): Suspect[] {
   const under = SUSPECT_SHARE * wall
   const kinks: Suspect[] = []
   const short: Suspect[] = []
   const narrow: Suspect[] = []
-  // Each face's normals read once, at the middles of all its edges.
-  const asked = new Map<number, Vec3[]>()
+  // Each face's normals read once, at three places along each of its edges
+  // between two faces: the middle and a quarter in from either end. A
+  // normal read off a freeform face comes back from a projection, a few
+  // hundredths of a degree off on a round run on tangent; a crease left by
+  // a refit runs the length of the edge, that error does not, so a kink
+  // has to show at all three.
   const between = edges.filter((e) => e.faceHashes.length === 2 && e.faceHashes[0] !== e.faceHashes[1])
-  for (const e of between) for (const h of e.faceHashes) (asked.get(h) ?? asked.set(h, []).get(h)!).push(e.mid)
-  const normals = new Map<number, Vec3[]>()
-  for (const [h, points] of asked) normals.set(h, kernel.faceNormals(shape, h, points))
+  const along = (e: RawEdge): Vec3[] => {
+    const count = e.polyline.length / 3
+    if (count < 3) return [e.mid, e.mid, e.mid]
+    const at = (i: number): Vec3 => [e.polyline[i * 3], e.polyline[i * 3 + 1], e.polyline[i * 3 + 2]]
+    return [e.mid, at(Math.floor((count - 1) / 4)), at(Math.ceil((3 * (count - 1)) / 4))]
+  }
+  const asked = new Map<number, Vec3[]>()
+  for (const e of between) {
+    const points = along(e)
+    for (const h of e.faceHashes) (asked.get(h) ?? asked.set(h, []).get(h)!).push(...points)
+  }
+  // Reading normals is the costly part on a body of many faces: stopped at
+  // the deadline, the faces not reached tell no kinks, and the edges and
+  // widths below still are read.
+  const normals = new Map<number, (Vec3 | null)[]>()
+  for (const [h, points] of asked) {
+    if (performance.now() > deadline) break
+    normals.set(h, kernel.faceNormalsRead(shape, h, points))
+  }
   const taken = new Map<number, number>()
-  const next = (h: number) => {
+  const next = (h: number): (Vec3 | null)[] | null => {
     const i = taken.get(h) ?? 0
-    taken.set(h, i + 1)
-    return normals.get(h)![i]
+    taken.set(h, i + 3)
+    const read = normals.get(h)
+    return read ? read.slice(i, i + 3) : null
   }
   for (const e of between) {
     const [a, b] = e.faceHashes
     const na = next(a)
     const nb = next(b)
-    // A face's normal may come reversed: the sign does not count.
-    const deg = (Math.acos(Math.min(1, Math.abs(na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]))) * 180) / Math.PI
-    if (deg > KINK_MIN_DEG && deg <= KINK_MAX_DEG) kinks.push({ kind: 'kink', off: deg, at: e.mid, faces: [a, b], where: [e.polyline] })
+    if (!na || !nb) continue
+    // A face's normal may come reversed: the sign does not count. A place
+    // with no normal on either face says nothing.
+    const degs: number[] = []
+    for (let i = 0; i < 3; i++) {
+      const p = na[i]
+      const q = nb[i]
+      if (!p || !q) break
+      degs.push((Math.acos(Math.min(1, Math.abs(p[0] * q[0] + p[1] * q[1] + p[2] * q[2]))) * 180) / Math.PI)
+    }
+    if (degs.length < 3) continue
+    const deg = degs[0]
+    if (Math.min(...degs) > KINK_MIN_DEG && deg <= KINK_MAX_DEG) kinks.push({ kind: 'kink', off: deg, at: e.mid, faces: [a, b], where: [e.polyline] })
   }
   for (const e of edges) {
     if (e.length > 0 && e.length < under) short.push({ kind: 'shortEdge', off: e.length, at: e.mid, faces: [...new Set(e.faceHashes)], where: [e.polyline] })
@@ -84,7 +116,7 @@ export function offsetSuspects(kernel: ReKernel, shape: Shape, edges: readonly R
       r.lines.push(e.polyline)
     }
   }
-  for (const f of kernel.faces(shape)) {
+  for (const f of performance.now() > deadline ? [] : kernel.faces(shape)) {
     const r = round.get(f.hash)
     if (!r || !(r.length > 0) || !(f.area > 0)) continue
     const width = (2 * f.area) / r.length

@@ -840,7 +840,7 @@ export function shellDiagnosisBudget(stepMs: number): { ms: number; perTry: numb
  *  one try of less than the whole step takes a fraction of it, and a slow
  *  step's time kept as the guess locked out the tries it could afford. */
 class Budget {
-  private readonly start = performance.now()
+  readonly start = performance.now()
   /** The slowest try timed since the guess was given; null before one is. */
   private slowest: number | null = null
   constructor(
@@ -899,13 +899,16 @@ export function diagnoseShell(kernel: ReKernel, builder: Builder, step: Extract<
   // wall's offset is likeliest to fail at (offsetSuspects.ts). What the
   // tries find follows — a thin spot named with a kink beside it is
   // likelier the kink's.
+  // One budget for the whole diagnosis: the suspects are read first and
+  // may take up to half of it, the tries get what is left.
+  const budget = new Budget(limit?.ms ?? Infinity, limit?.perTry ?? 0)
   let suspects: Suspect[] = []
   try {
-    suspects = offsetSuspects(kernel, body.shape, edges, step.thickness)
+    suspects = offsetSuspects(kernel, body.shape, edges, step.thickness, budget.start + budget.ms / 2)
   } catch (e) {
     if (isTrap(e) || kernel.trapped !== null) throw e
   }
-  const tried = shellTried(kernel, builder, step, body, edges, limit, crashed)
+  const tried = shellTried(kernel, builder, step, body, edges, budget, crashed)
   if (suspects.length === 0) return tried
   const said = suspectsWords(suspects, step.thickness, faceNamer(kernel, builder, body))
   return { message: tried ? `${said} What the shell's tries found: ${tried.message}` : said, where: [...suspects.flatMap((s) => s.where), ...(tried?.where ?? [])] }
@@ -937,12 +940,11 @@ function suspectsWords(suspects: readonly Suspect[], t: number, faceOf: (h: numb
 }
 
 /** diagnoseShell's tries, on the body's edges read once. */
-function shellTried(kernel: ReKernel, builder: Builder, step: Extract<BuildStep, { kind: 'shell' }>, body: Body, edges: readonly RawEdge[], limit?: { ms: number; perTry: number }, crashed = false): Diagnosis | null {
+function shellTried(kernel: ReKernel, builder: Builder, step: Extract<BuildStep, { kind: 'shell' }>, body: Body, edges: readonly RawEdge[], budget: Budget, crashed = false): Diagnosis | null {
   const k = kernel
   const found = builder.findFaces(step.body, step.faces, step.id, { asked: step.facesWhere, quiet: true })
   if ('lost' in found) return null
   const t = step.thickness
-  const budget = new Budget(limit?.ms ?? Infinity, limit?.perTry ?? 0)
   // What the kernel said when the last try failed — for the answer when
   // nothing on the body explains it.
   let refusal = ''
