@@ -18,7 +18,7 @@
     "build:engine": "node scripts/build-engine.mjs",
     "preview": "vite preview",
     "desktop": "npm run build && npm --prefix desktop start",
-    "desktop:dist": "npm run build && npm --prefix desktop run dist",
+    "desktop:dist": "npm run build && npm --prefix desktop run dist --",
     "deploy": "npm run build && npx --yes wrangler deploy",
     "test": "vitest run",
     "test:watch": "vitest",

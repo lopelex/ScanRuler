@@ -85,12 +85,24 @@ dependencies.
 The portable `.exe` builds on Linux too, without Wine
 (`npm run desktop:dist -- --win portable`); the installer needs Wine there.
 It installs nothing: each start unpacks the app to a temporary folder and
-runs it from there, so it starts slower than the installed one. What it
-keeps, the agent server's token included, goes in a `ScanRuler data` folder
-beside the `.exe`, so it travels with it; where the `.exe` cannot write, in
-the per-user folders as the installed app does (`%APPDATA%`). Its
-launcher does not pass stdio through, so an agent reaches the portable app
-over HTTP, not with `--mcp`.
+runs it from there, so it starts slower than the installed one.
+
+What it keeps goes in a `ScanRuler data` folder beside the `.exe`, so it
+travels with it: the app's settings, and the agent server's folders and
+command list (a `SCANRULER_MCP_CONFIG_DIR` you set wins for those). Its
+pairing token is the one the installed app or `npx scanruler-mcp` keeps for
+this user, when one is there: the agent port is one per computer, and a copy
+with another token is turned away by whichever holds it. Only on a computer
+where none was made does it use one of its own, kept beside the `.exe`; it
+reads the per-user folder but writes nothing there. Where the `.exe` cannot
+write (a write-protected stick, a read-only share), it keeps everything in
+the per-user folders as the installed app does (`%APPDATA%`).
+
+The portable and the installed app keep apart settings, so each is its own
+single instance: run one of them at a time, since both windows would pair
+with the one agent port. Its launcher gives the app no stdin or stdout, so
+`--mcp` refuses to start in it and says so: an agent reaches the portable app
+over HTTP, or through the installed one's `--mcp`.
 
 The icon, `build/icon.png`, is the site's mark rendered at 1024 px by
 `make-icon.mjs`; electron-builder makes the `.ico` and `.icns` from it. Run it
