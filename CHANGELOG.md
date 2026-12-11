@@ -7,6 +7,16 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **The desktop app as a portable Windows program** (2026-12-11).
+  `npm run desktop:dist -- --win` now makes, beside the installer, a single
+  `ScanRuler-<version>-portable.exe` that runs without installing, from a
+  USB stick say, and keeps its settings beside itself in a `ScanRuler data`
+  folder. It pairs with the agent server under the token this computer
+  already has, so its window connects whichever copy holds the port. It
+  builds on Linux too, without Wine (`npm run desktop:dist -- --win
+  portable`, which now passes its options on). An agent reaches the
+  portable app over HTTP; `--mcp` on stdio needs the installed one, and the
+  portable app says so rather than leave the agent waiting.
 - **Export for SolidWorks always writes its log** (2026-12-08). The macro
   now writes `<name>-debug.txt` beside itself in every export, not only in
   one from the development server: SolidWorks' version and language, each
