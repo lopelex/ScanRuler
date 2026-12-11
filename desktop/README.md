@@ -76,10 +76,21 @@ endpoint there, or the `.deb`.
 build tool that ships nothing, some of whose dependencies carry licenses
 outside the project's list) with the app's version from the root
 `package.json`. Out of it, in `desktop/release/`: an AppImage and a `.deb` on
-Linux, an NSIS installer on Windows, a `.dmg` on macOS — each built on its own
-platform (`-- --linux`, `--win`, `--mac` to choose). `dist/` goes in beside
+Linux, an NSIS installer and a portable `.exe` on Windows, a `.dmg` on
+macOS — each built on its own platform (`-- --linux`, `--win`, `--mac` to
+choose). `dist/` goes in beside
 the app as `resources/dist`, the agent server inside it with its
 dependencies.
+
+The portable `.exe` builds on Linux too, without Wine
+(`npm run desktop:dist -- --win portable`); the installer needs Wine there.
+It installs nothing: each start unpacks the app to a temporary folder and
+runs it from there, so it starts slower than the installed one. What it
+keeps, the agent server's token included, goes in a `ScanRuler data` folder
+beside the `.exe`, so it travels with it; where the `.exe` cannot write, in
+the per-user folders as the installed app does (`%APPDATA%`). Its
+launcher does not pass stdio through, so an agent reaches the portable app
+over HTTP, not with `--mcp`.
 
 The icon, `build/icon.png`, is the site's mark rendered at 1024 px by
 `make-icon.mjs`; electron-builder makes the `.ico` and `.icns` from it. Run it

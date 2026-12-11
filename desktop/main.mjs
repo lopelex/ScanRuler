@@ -18,7 +18,7 @@
 // or on stdio through `--mcp` (scanruler-mcp's app.js and main.js).
 import { app, BrowserWindow, dialog, protocol, shell } from 'electron'
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, normalize, sep } from 'node:path'
@@ -35,6 +35,24 @@ const ORIGIN = `${SCHEME}://${HOST}`
 const DIST = process.env.SCANRULER_DIST
   ?? (app.isPackaged ? join(process.resourcesPath, 'dist') : fileURLToPath(new URL('../dist/', import.meta.url)))
 const DEV_URL = process.env.SCANRULER_URL
+
+// The portable Windows build (electron-builder's launcher sets these) unpacks
+// itself to a temporary folder on every start, so what it keeps goes beside
+// the .exe, the app's settings and the agent server's token alike: carried on
+// a stick, it takes them along. Set before the single-instance lock, which
+// lives in the userData folder. Where the .exe cannot write (a read-only
+// share, Program Files), the per-user folders are used as before.
+const PORTABLE_DIR = app.isPackaged ? process.env.PORTABLE_EXECUTABLE_DIR : undefined
+if (PORTABLE_DIR) {
+  const data = join(PORTABLE_DIR, 'ScanRuler data')
+  try {
+    mkdirSync(join(data, 'app'), { recursive: true })
+    app.setPath('userData', join(data, 'app'))
+    process.env.SCANRULER_MCP_CONFIG_DIR ??= join(data, 'scanruler-mcp')
+  } catch (e) {
+    process.stderr.write(`Cannot keep the settings beside the program (${e instanceof Error ? e.message : e}); using the user's folders.\n`)
+  }
+}
 
 // Before the app is ready: a standard, secure scheme is what lets the page
 // use module workers, fetch, IndexedDB (the crash recovery) and a real origin
@@ -217,9 +235,10 @@ function runMcp(switches, args) {
   app.dock?.hide()
   const bin = require.resolve('scanruler-mcp/bin/scanruler-mcp.js')
   // The app as this was started — its switches (--no-sandbox ...) too.
-  // An AppImage runs from a mount that goes with the process that made it:
-  // the app is started from the image itself (APPIMAGE), not from in there.
-  const exe = (app.isPackaged && process.env.APPIMAGE) || process.execPath
+  // An AppImage runs from a mount that goes with the process that made it,
+  // and the portable Windows build from a folder its launcher removes: the
+  // app is started from the image or the .exe itself, not from in there.
+  const exe = (app.isPackaged && (process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE)) || process.execPath
   const launch = [exe, ...(app.isPackaged ? [] : [fileURLToPath(new URL('.', import.meta.url))]), ...switches]
   const child = spawn(process.execPath, [bin, ...args], {
     stdio: 'inherit',
