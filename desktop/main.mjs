@@ -18,7 +18,7 @@
 // or on stdio through `--mcp` (scanruler-mcp's app.js and main.js).
 import { app, BrowserWindow, dialog, protocol, shell } from 'electron'
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, normalize, sep } from 'node:path'
@@ -35,6 +35,36 @@ const ORIGIN = `${SCHEME}://${HOST}`
 const DIST = process.env.SCANRULER_DIST
   ?? (app.isPackaged ? join(process.resourcesPath, 'dist') : fileURLToPath(new URL('../dist/', import.meta.url)))
 const DEV_URL = process.env.SCANRULER_URL
+
+// The portable Windows build (electron-builder's launcher sets these) unpacks
+// itself to a temporary folder on every start, so what it keeps goes in a
+// folder beside the .exe and travels with it: the app's settings, and the
+// agent server's (folders, command list, a token of its own). Set before the
+// single-instance lock, which lives in the userData folder. A
+// SCANRULER_MCP_CONFIG_DIR given by the user wins for the agent server's
+// files; set here, it reaches the agent server in this process. Where the
+// .exe cannot write (a write-protected stick, a read-only share), the
+// per-user folders are used as the installed app uses them: the folder
+// existing from an earlier run says nothing, so a file is written to see.
+const PORTABLE_DIR = app.isPackaged ? process.env.PORTABLE_EXECUTABLE_DIR : undefined
+/** The agent server's folder beside the .exe, when this run keeps it there. */
+let portableAgentDir = null
+if (PORTABLE_DIR) {
+  const data = join(PORTABLE_DIR, 'ScanRuler data')
+  try {
+    mkdirSync(join(data, 'app'), { recursive: true })
+    const probe = join(data, 'app', `.write-${process.pid}`)
+    writeFileSync(probe, '')
+    unlinkSync(probe)
+    app.setPath('userData', join(data, 'app'))
+    if (!process.env.SCANRULER_MCP_CONFIG_DIR) {
+      portableAgentDir = join(data, 'scanruler-mcp')
+      process.env.SCANRULER_MCP_CONFIG_DIR = portableAgentDir
+    }
+  } catch (e) {
+    process.stderr.write(`Cannot keep the settings beside the program (${e instanceof Error ? e.message : e}); using the user's folders.\n`)
+  }
+}
 
 // Before the app is ready: a standard, secure scheme is what lets the page
 // use module workers, fetch, IndexedDB (the crash recovery) and a real origin
@@ -185,10 +215,28 @@ function openWindow() {
 /** The agent server in this process, once started. */
 let agent = null
 
+/** The pairing token every other copy of the server on this computer uses,
+ *  from the per-user folder, or null if none has made one yet. The portable
+ *  app pairs with it when it is there: the agent port is one per computer,
+ *  and a copy with a token of its own is refused by whichever holds the port
+ *  (the installed app, `npx scanruler-mcp`), so its window would not pair.
+ *  Only read: on a computer where none was made, nothing is left behind. */
+async function sharedToken() {
+  const { configDir } = await import('scanruler-mcp/src/config.js')
+  try {
+    const { token } = JSON.parse(readFileSync(join(configDir({ ...process.env, SCANRULER_MCP_CONFIG_DIR: '' }), 'config.json'), 'utf8'))
+    return typeof token === 'string' && token ? token : null
+  } catch {
+    return null
+  }
+}
+
 async function startAgentServer() {
   try {
     const { startAppServer } = await import('scanruler-mcp/src/app.js')
+    const token = portableAgentDir && !process.env.SCANRULER_MCP_TOKEN ? await sharedToken() : null
     agent = startAppServer({
+      ...(token ? { token } : {}),
       outDir: app.getPath('documents'),
       showWindow: async () => {
         const [win] = BrowserWindow.getAllWindows()
@@ -234,7 +282,13 @@ function runMcp(switches, args) {
 }
 
 const MCP_AT = process.argv.indexOf('--mcp')
-if (MCP_AT >= 0) {
+if (MCP_AT >= 0 && PORTABLE_DIR) {
+  // The portable launcher starts the app with no stdin or stdout of its own
+  // (NSIS ExecWait), so an agent would wait for an answer that never comes:
+  // end at once, which the agent does see.
+  process.stderr.write(`The portable ScanRuler cannot serve an agent on stdio: start it, and connect the agent over HTTP (http://127.0.0.1:${process.env.SCANRULER_MCP_PORT || 7317}/mcp), or use the installed app's --mcp.\n`)
+  app.exit(2)
+} else if (MCP_AT >= 0) {
   app.disableHardwareAcceleration()
   runMcp(process.argv.slice(app.isPackaged ? 1 : 2, MCP_AT), process.argv.slice(MCP_AT + 1))
 } else if (!app.requestSingleInstanceLock()) {
